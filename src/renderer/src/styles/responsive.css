@@ -7,8 +7,8 @@
     height: 36px;
   }
   .table-selection-tools .selection-help {
-    flex-basis: auto;
-    margin-left: auto;
+    flex-basis: 100%;
+    margin-left: 0;
   }
 }
 

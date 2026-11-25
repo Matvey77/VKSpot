@@ -1,22 +1,51 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Link2, Undo2, Upload } from 'lucide-react'
 import type { Collection, Working } from '../../../../shared/types'
 import type { ViewState } from '../../../../shared/sync'
-import type { SearchResultGroup } from '../../../../core/matching'
-import { analyzeRow, type LibraryFilter } from '../../../../core/library'
+import type { ReviewReason, SearchResultGroup } from '../../../../core/matching'
+import {
+  analyzeRow,
+  librarySortLabels,
+  patchLeavesFilter,
+  type LibraryFilter,
+  type LibrarySort,
+} from '../../../../core/library'
 import { formatCount, formatRecordsCount, formatRecordsGenitive } from '../../../../shared/ru'
-import type { RowDraft } from '../../state/drafts'
+import { isRowDraftModified, type RowDraft } from '../../state/drafts'
 import ExplainedButton from '../../components/ui/ExplainedButton'
 import IconButton from '../../components/ui/IconButton'
 import CompletenessNotice from '../collections/CompletenessNotice'
 import { LibraryEmptyState } from './LibraryEmptyState'
 import { CollectionQuickFilters, LibraryToolbar } from './LibraryToolbar'
+import {
+  DECISION_PATCHES,
+  isEditableEventTarget,
+  isInteractiveSpaceTarget,
+} from './review-decisions'
 import SearchControls from './SearchControls'
 import { SelectionBulkBar } from './SelectionBulkBar'
 import { TrackTable } from './table/TrackTable'
 import { Inspector } from './inspector/Inspector'
 import { useLibraryRows } from './useLibraryRows'
 import { useInspectorLayout } from './inspector/useInspectorLayout'
+
+const AUTO_ADVANCE_KEY = 'vkspot_auto_advance'
+
+function readAutoAdvance(): boolean {
+  try {
+    return localStorage.getItem(AUTO_ADVANCE_KEY) !== 'false'
+  } catch {
+    return true
+  }
+}
+
+function saveAutoAdvance(value: boolean): void {
+  try {
+    localStorage.setItem(AUTO_ADVANCE_KEY, String(value))
+  } catch {
+    /* Optional preference. */
+  }
+}
 
 export type Filter = LibraryFilter
 
@@ -92,6 +121,21 @@ export function LibraryView({
   onInspectorOverlayChange,
 }: LibraryViewProps) {
   const inspector = useInspectorLayout()
+  const [reviewReason, setReviewReason] = useState<'all' | ReviewReason>('all')
+  const [sort, setSort] = useState<LibrarySort>('vk')
+  const [autoAdvance, setAutoAdvance] = useState(readAutoAdvance)
+  const [showShortcuts, setShowShortcuts] = useState(false)
+  const vkToggleRef = useRef<(() => void) | null>(null)
+  const lastFocusedIndexRef = useRef(-1)
+
+  useEffect(() => {
+    setReviewReason('all')
+    setSort('vk')
+  }, [collectionId])
+
+  useEffect(() => {
+    if (resultFilter !== 'review') setReviewReason('all')
+  }, [resultFilter])
 
   const {
     baseCount,
@@ -101,10 +145,20 @@ export function LibraryView({
     matchingIds,
     resultCounts,
     destinationCounts,
+    reviewReasonCounts,
     selectedMatches,
     hiddenSelected,
     summary,
-  } = useLibraryRows(collection, data.settings.matchingRules, query, filter, resultFilter, selected)
+  } = useLibraryRows(
+    collection,
+    data.settings.matchingRules,
+    query,
+    filter,
+    resultFilter,
+    selected,
+    reviewReason,
+    sort,
+  )
 
   const focused = useMemo(() => (focusId ? rowById.get(focusId) : undefined), [rowById, focusId])
   const effectiveCounts = counts ?? summary.destinations
@@ -113,6 +167,26 @@ export function LibraryView({
     () => (focusId ? rows.findIndex((row) => row.id === focusId) : -1),
     [rows, focusId],
   )
+  useEffect(() => {
+    if (!focusId) lastFocusedIndexRef.current = -1
+    else if (focusedIndex >= 0) lastFocusedIndexRef.current = focusedIndex
+  }, [focusId, focusedIndex])
+
+  const { prevTargetIndex, nextTargetIndex } = useMemo(() => {
+    if (!focused || !rows.length) return { prevTargetIndex: -1, nextTargetIndex: -1 }
+    if (focusedIndex >= 0) {
+      return {
+        prevTargetIndex: focusedIndex > 0 ? focusedIndex - 1 : -1,
+        nextTargetIndex: focusedIndex < rows.length - 1 ? focusedIndex + 1 : -1,
+      }
+    }
+    const anchor = Math.max(0, Math.min(rows.length, lastFocusedIndexRef.current))
+    return {
+      prevTargetIndex: anchor > 0 ? anchor - 1 : -1,
+      nextTargetIndex: anchor < rows.length ? anchor : -1,
+    }
+  }, [focused, focusedIndex, rows.length])
+
   const compactOverlayOpen = !!focused && inspector.overlay
 
   const overlayCallbackRef = useRef(onInspectorOverlayChange)
@@ -134,10 +208,18 @@ export function LibraryView({
   const handleFocusRow = useCallback(
     (id: string) => {
       onFocusIdChange(id)
-      if (id) onSelectedChange(new Set([id]))
     },
-    [onFocusIdChange, onSelectedChange],
+    [onFocusIdChange],
   )
+
+  const handleAutoAdvanceChange = useCallback((value: boolean) => {
+    setAutoAdvance(value)
+    saveAutoAdvance(value)
+  }, [])
+
+  const handleToggleShortcuts = useCallback(() => {
+    setShowShortcuts((current) => !current)
+  }, [])
 
   const closeInspector = useCallback(() => {
     const activeRow = document.querySelector<HTMLElement>('.table-row.focused')
@@ -172,19 +254,74 @@ export function LibraryView({
     [rows, handleFocusRow, inspector.panel],
   )
 
+  const handleInspectorDecision = useCallback(
+    async (value: Partial<Working>, options?: { advance?: boolean }): Promise<boolean> => {
+      if (!focused) return false
+      const currentId = focused.id
+      const willLeave = patchLeavesFilter(filter, value)
+      let nextId: string | null = null
+      if (options?.advance && autoAdvance) {
+        if (focusedIndex >= 0) {
+          if (focusedIndex < rows.length - 1) {
+            nextId = rows[focusedIndex + 1].id
+          } else if (willLeave && focusedIndex > 0) {
+            nextId = rows[focusedIndex - 1].id
+          }
+        } else if (rows.length > 0) {
+          const anchor = Math.max(0, Math.min(rows.length - 1, lastFocusedIndexRef.current))
+          nextId = rows[anchor]?.id ?? null
+        }
+      }
+      const ok = await onPatch([currentId], value)
+      if (!ok) return false
+      if (willLeave && selected.has(currentId)) {
+        onSelectedChange((current) => {
+          if (!current.has(currentId)) return current
+          const next = new Set(current)
+          next.delete(currentId)
+          return next
+        })
+      }
+      if (nextId) onFocusIdChange(nextId)
+      return true
+    },
+    [
+      autoAdvance,
+      filter,
+      focused,
+      focusedIndex,
+      onFocusIdChange,
+      onPatch,
+      onSelectedChange,
+      rows,
+      selected,
+    ],
+  )
+
   const handleSelectQuickFilter = useCallback(
     (value: Filter) => {
       onFilterChange(value)
       onResultFilterChange('all')
+      setReviewReason('all')
       onQueryChange('')
     },
     [onFilterChange, onResultFilterChange, onQueryChange],
+  )
+
+  const handleResultFilterChange = useCallback(
+    (value: 'all' | SearchResultGroup) => {
+      onResultFilterChange(value)
+      if (value !== 'review') setReviewReason('all')
+    },
+    [onResultFilterChange],
   )
 
   const handleResetFilters = useCallback(() => {
     onQueryChange('')
     onFilterChange('all')
     onResultFilterChange('all')
+    setReviewReason('all')
+    setSort('vk')
   }, [onQueryChange, onFilterChange, onResultFilterChange])
 
   const handleSelectAllVisible = useCallback(
@@ -213,8 +350,15 @@ export function LibraryView({
     [onContinueSearch],
   )
   const handlePatchSelected = useCallback(
-    (value: Partial<Working>) => void onPatch([...selected], value),
-    [onPatch, selected],
+    async (value: Partial<Working>) => {
+      const ids = [...selected]
+      const ok = await onPatch(ids, value)
+      if (ok && patchLeavesFilter(filter, value)) {
+        const applied = new Set(ids)
+        onSelectedChange((current) => new Set([...current].filter((id) => !applied.has(id))))
+      }
+    },
+    [filter, onPatch, onSelectedChange, selected],
   )
   const handleRepeatSearch = useCallback(() => void onSearch([...selected]), [onSearch, selected])
   const handleKeepVisibleOnly = useCallback(
@@ -222,6 +366,114 @@ export function LibraryView({
     [onSelectedChange, selected, visibleIds],
   )
   const handleClearSelection = useCallback(() => onSelectedChange(new Set()), [onSelectedChange])
+
+  useEffect(() => {
+    if (!collection) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (busy) return
+      if (document.querySelector('[role="dialog"]:not(.inspector)')) return
+
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
+        if (event.code === 'KeyZ' && !isEditableEventTarget(event.target)) {
+          if (event.repeat) return
+          event.preventDefault()
+          onUndo()
+        }
+        return
+      }
+
+      if (event.altKey || isEditableEventTarget(event.target)) return
+      if (!focused) return
+
+      if (event.code === 'ArrowDown' || event.code === 'KeyJ') {
+        if (nextTargetIndex >= 0 && rows[nextTargetIndex]) {
+          event.preventDefault()
+          handleFocusRow(rows[nextTargetIndex].id)
+        }
+        return
+      }
+      if (event.code === 'ArrowUp' || event.code === 'KeyK') {
+        if (prevTargetIndex >= 0 && rows[prevTargetIndex]) {
+          event.preventDefault()
+          handleFocusRow(rows[prevTargetIndex].id)
+        }
+        return
+      }
+
+      if (event.repeat) return
+
+      const candidateIndex =
+        event.code >= 'Digit1' && event.code <= 'Digit5'
+          ? Number(event.code.slice(5)) - 1
+          : event.code >= 'Numpad1' && event.code <= 'Numpad5'
+            ? Number(event.code.slice(6)) - 1
+            : -1
+      if (candidateIndex >= 0) {
+        const candidate = focused.working.candidates[candidateIndex]
+        if (candidate && !focused.working.excluded && !isRowDraftModified(focused)) {
+          event.preventDefault()
+          void handleInspectorDecision(
+            { spotify: candidate, destination: 'spotify' },
+            { advance: true },
+          )
+        }
+        return
+      }
+
+      if (event.code === 'KeyL') {
+        if (!focused.working.excluded && !isRowDraftModified(focused)) {
+          event.preventDefault()
+          void handleInspectorDecision(DECISION_PATCHES.localPending, { advance: true })
+        }
+        return
+      }
+      if (event.code === 'KeyD') {
+        if (!focused.working.excluded && !isRowDraftModified(focused)) {
+          event.preventDefault()
+          void handleInspectorDecision(DECISION_PATCHES.defer, { advance: true })
+        }
+        return
+      }
+      if (event.code === 'KeyX') {
+        event.preventDefault()
+        void handleInspectorDecision(
+          focused.working.excluded ? DECISION_PATCHES.restore : DECISION_PATCHES.exclude,
+          { advance: !focused.working.excluded },
+        )
+        return
+      }
+      if (event.code === 'KeyR') {
+        const hasDecision =
+          focused.working.excluded ||
+          focused.working.destination !== 'unresolved' ||
+          focused.working.localPending ||
+          focused.working.reviewDeferred
+        if (hasDecision) {
+          event.preventDefault()
+          void handleInspectorDecision(DECISION_PATCHES.reset, { advance: false })
+        }
+        return
+      }
+      if (event.code === 'Space' && !event.shiftKey) {
+        if (!isInteractiveSpaceTarget(event.target) && focused.source.availability !== 'blocked') {
+          event.preventDefault()
+          vkToggleRef.current?.()
+        }
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [
+    busy,
+    collection,
+    focused,
+    handleFocusRow,
+    handleInspectorDecision,
+    nextTargetIndex,
+    onUndo,
+    prevTargetIndex,
+    rows,
+  ])
 
   const canSearch = data.settings.searchProvider === 'browser' || data.spotify.connected
 
@@ -316,7 +568,12 @@ export function LibraryView({
                 filter={filter}
                 onFilterChange={onFilterChange}
                 resultFilter={resultFilter}
-                onResultFilterChange={onResultFilterChange}
+                onResultFilterChange={handleResultFilterChange}
+                reviewReason={reviewReason}
+                onReviewReasonChange={setReviewReason}
+                reviewReasonCounts={reviewReasonCounts}
+                sort={sort}
+                onSortChange={setSort}
                 onResetFilters={handleResetFilters}
                 baseCount={baseCount}
                 destinationCounts={destinationCounts}
@@ -335,7 +592,7 @@ export function LibraryView({
                   busy={!!busy}
                   canRepeatSearch={canSearch}
                   onConfirmSelection={() => void confirmSelection()}
-                  onPatchSelected={handlePatchSelected}
+                  onPatchSelected={(value) => void handlePatchSelected(value)}
                   onRepeatSearch={handleRepeatSearch}
                   onKeepVisibleOnly={handleKeepVisibleOnly}
                   onClearSelection={handleClearSelection}
@@ -349,7 +606,7 @@ export function LibraryView({
                 focusedId={focusId}
                 onFocus={handleFocusRow}
                 onReview={handleFocusRow}
-                resetKey={`${collectionId}:${query}:${filter}:${resultFilter}`}
+                resetKey={`${collectionId}:${query}:${filter}:${resultFilter}:${reviewReason}:${sort}`}
                 matchingRules={data.settings.matchingRules}
               />
               <footer className="collection-footer">
@@ -359,7 +616,20 @@ export function LibraryView({
                     <> · {formatCount(effectiveCounts.excluded)} исключено, сохранено в списке</>
                   )}
                 </span>
-                <span>Порядок VK сохранён</span>
+                {sort === 'vk' ? (
+                  <span>Порядок VK сохранён</span>
+                ) : (
+                  <span className="sort-order-note">
+                    Вид: {librarySortLabels[sort].toLowerCase()} · порядок VK сохранён
+                    <button
+                      type="button"
+                      className="text-button inline-reset-sort"
+                      onClick={() => setSort('vk')}
+                    >
+                      Вернуть
+                    </button>
+                  </span>
+                )}
               </footer>
             </div>
             {focused && (
@@ -380,26 +650,31 @@ export function LibraryView({
                 <Inspector
                   key={focused.id}
                   row={focused}
+                  matchingRules={data.settings.matchingRules}
                   busy={!!busy}
                   jobs={data.jobs}
                   spotifyConnected={canSearch}
+                  autoAdvance={autoAdvance}
+                  onAutoAdvanceChange={handleAutoAdvanceChange}
+                  showShortcuts={showShortcuts}
+                  onToggleShortcuts={handleToggleShortcuts}
                   onClose={closeInspector}
                   onPatch={(value) => onPatch([focused.id], value)}
+                  onQuickDecision={handleInspectorDecision}
                   onLink={() => void onLinkFile(focused.id)}
                   onSearch={() => onSearch([focused.id])}
                   onExternal={onOpenExternal}
+                  vkToggleRef={vkToggleRef}
                   width={inspector.width}
                   panelRef={inspector.panel}
                   layout={inspector.layout}
                   isOverlay={compactOverlayOpen}
                   onLayoutChange={inspector.changeLayout}
                   onPrevious={
-                    focusedIndex > 0 ? () => navigateReview(focusedIndex - 1, 'prev') : undefined
+                    prevTargetIndex >= 0 ? () => navigateReview(prevTargetIndex, 'prev') : undefined
                   }
                   onNext={
-                    focusedIndex < rows.length - 1
-                      ? () => navigateReview(focusedIndex + 1, 'next')
-                      : undefined
+                    nextTargetIndex >= 0 ? () => navigateReview(nextTargetIndex, 'next') : undefined
                   }
                 />
               </>

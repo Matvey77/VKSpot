@@ -6,9 +6,16 @@ import {
   destinationLabels,
   filterLibraryRows,
   formatDuration,
+  parseSearchQuery,
+  patchLeavesFilter,
   summarizeCollection,
 } from '../../src/core/library'
-import { searchResultLabels, searchText, type SearchResultGroup } from '../../src/core/matching'
+import {
+  searchResultLabels,
+  searchText,
+  type ReviewReason,
+  type SearchResultGroup,
+} from '../../src/core/matching'
 
 function fixture() {
   const collection = createCollection(
@@ -174,5 +181,139 @@ describe('independent library filters', () => {
     expect(analyzeRow(collection.rows[0], defaultMatchingRules).search).toContain(
       'original кириллица',
     )
+  })
+
+  it('supports OR branches and leading-dash exclusions without breaking hyphenated names', () => {
+    const collection = createCollection(
+      parseImport(
+        JSON.stringify([
+          { artist: 'Кар-Мэн', title: 'Лондон, гудбай', duration: 180 },
+          { artist: 'Artist A', title: 'Track (MASH)', duration: 180 },
+          { artist: 'Artist B', title: 'Track [DJ edit]', duration: 180 },
+          { artist: 'Artist B', title: 'Track [DJ edit] (Live)', duration: 180 },
+        ]),
+        '.json',
+        'QuerySyntax',
+      ),
+    )
+
+    expect(parseSearchQuery('кар-мэн')).toEqual([{ include: ['кар-мэн'], exclude: [] }])
+    expect(parseSearchQuery('mash | edit -live')).toEqual([
+      { include: ['mash'], exclude: [] },
+      { include: ['edit'], exclude: ['live'] },
+    ])
+
+    expect(
+      filterLibraryRows(collection, defaultMatchingRules, 'кар-мэн', 'all', 'all').rows.map(
+        (r) => r.position,
+      ),
+    ).toEqual([1])
+    expect(
+      filterLibraryRows(
+        collection,
+        defaultMatchingRules,
+        'mash | edit -live',
+        'all',
+        'all',
+      ).rows.map((r) => r.position),
+    ).toEqual([2, 3])
+  })
+
+  it('computes reviewReason sub-filters, visual sorting and filter departure checks', () => {
+    const collection = createCollection(
+      parseImport(
+        JSON.stringify([
+          { artist: 'Zed', title: 'Exact', duration: 180 },
+          { artist: 'Beta', title: 'Version (Remix)', duration: 180 },
+          { artist: 'Alpha', title: 'Almost', duration: 180 },
+          { artist: 'Gamma', title: 'Mismatch', duration: 180 },
+          { artist: 'Delta', title: 'Wrong Artist', duration: 180 },
+        ]),
+        '.json',
+        'ReviewSubfilters',
+      ),
+    )
+    const makeCand = (artist: string, title: string, duration = 180) => ({
+      uri: 'spotify:track:' + 'a'.repeat(22),
+      title,
+      artists: [artist],
+      duration,
+      url: '',
+      album: '',
+    })
+    collection.rows[0].working.candidates = [makeCand('Zed', 'Exact', 180)]
+    collection.rows[1].working.candidates = [makeCand('Beta', 'Version', 180)]
+    collection.rows[2].working.candidates = [makeCand('Alpha', 'Almost', 192)]
+    collection.rows[3].working.candidates = [makeCand('Other', 'Unrelated', 180)]
+    collection.rows[4].working.candidates = [makeCand('Other', 'Wrong Artist', 180)]
+    for (const row of collection.rows) {
+      row.working.searchedQuery = searchText(row.working)
+    }
+
+    const reviewAll = filterLibraryRows(collection, defaultMatchingRules, '', 'all', 'review')
+    expect(reviewAll.reviewReasonCounts).toEqual({
+      duration: 1,
+      version: 1,
+      artist: 1,
+      mismatch: 1,
+    })
+    expect(reviewAll.rows.map((r) => r.position)).toEqual([2, 3, 4, 5])
+
+    for (const [reason, expectedPos] of [
+      ['duration', [3]],
+      ['version', [2]],
+      ['artist', [5]],
+      ['mismatch', [4]],
+    ] as [ReviewReason, number[]][]) {
+      const filtered = filterLibraryRows(
+        collection,
+        defaultMatchingRules,
+        '',
+        'all',
+        'review',
+        reason,
+      )
+      expect(filtered.rows.map((r) => r.position)).toEqual(expectedPos)
+    }
+
+    const byArtist = filterLibraryRows(
+      collection,
+      defaultMatchingRules,
+      '',
+      'all',
+      'all',
+      'all',
+      'artist',
+    )
+    expect(byArtist.rows.map((r) => r.working.artist)).toEqual([
+      'Alpha',
+      'Beta',
+      'Delta',
+      'Gamma',
+      'Zed',
+    ])
+
+    const bySimilarity = filterLibraryRows(
+      collection,
+      defaultMatchingRules,
+      '',
+      'all',
+      'all',
+      'all',
+      'similarity',
+    )
+    expect(bySimilarity.rows.map((r) => r.position)).toEqual([1, 3, 5, 2, 4])
+
+    expect(patchLeavesFilter('all', { excluded: true })).toBe(false)
+    expect(patchLeavesFilter('unresolved', { excluded: true })).toBe(true)
+    expect(patchLeavesFilter('excluded', { excluded: true })).toBe(false)
+    expect(patchLeavesFilter('excluded', { excluded: false })).toBe(true)
+    expect(patchLeavesFilter('unresolved', { destination: 'unresolved', localPending: true })).toBe(
+      true,
+    )
+    expect(
+      patchLeavesFilter('local-pending', { destination: 'unresolved', localPending: true }),
+    ).toBe(false)
+    expect(patchLeavesFilter('unresolved', { destination: 'spotify' })).toBe(true)
   })
 })

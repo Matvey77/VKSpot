@@ -54,7 +54,7 @@ export const TRANSLIT_RU_TO_EN: Record<string, string> = {
 }
 
 export const LATIN_VERSION_RE =
-  /(?:^|[^\p{L}\p{N}])(remix|rmx|mix|edit|mash[\s-]*up|cover|live|sped[\s-]*up|sped|speed[\s-]*up|speedup|slowed|slow[\s-]*down|remaster(?:ed)?|instrumental|acoustic|rework|bootleg|vip)(?=$|[^\p{L}\p{N}])/giu
+  /(?:^|[^\p{L}\p{N}])(remix|rmx|mix|edit|mash(?:[\s-]*up)?|cover|live|sped[\s-]*up|sped|speed[\s-]*up|speedup|slowed|slow[\s-]*down|remaster(?:ed)?|instrumental|acoustic|rework|bootleg|vip)(?=$|[^\p{L}\p{N}])/giu
 
 export const CYRILLIC_VERSION_RE =
   /(?:^|[^\p{L}\p{N}])(ремикс\p{L}*|кавер|лайв|ремастер\p{L}*|м[эе]ш[\s-]*ап\p{L}*|ускоренн\p{L}*|замедленн\p{L}*|инструментал\p{L}*|акусти(?:ч|к)\p{L}*)(?=$|[^\p{L}\p{N}])/giu

@@ -5,29 +5,36 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type MutableRefObject,
   type RefObject,
 } from 'react'
 import {
   ArrowRight,
+  Ban,
   CheckCheck,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Columns2,
   FileAudio,
   Headphones,
+  Keyboard,
   Link2,
+  ListPlus,
   Loader2,
+  RotateCcw,
   Rows2,
   Search,
   X,
 } from 'lucide-react'
-import type { TrackRow, Working } from '../../../../../shared/types'
+import type { MatchingRules, TrackRow, Working } from '../../../../../shared/types'
 import type { JobStatus } from '../../../../../shared/job-status'
 import { spotifyTrackId } from '../../../../../core/spotify-link'
 import { formatDuration as duration } from '../../../../../core/library'
 import { SpotifyIcon } from '../../../components/brand/BrandIcons'
 import IconButton from '../../../components/ui/IconButton'
-import { draftsStore } from '../../../state/drafts'
+import { draftsStore, isRowDraftModified } from '../../../state/drafts'
+import { DECISION_PATCHES } from '../review-decisions'
 import { CandidatesList } from './CandidatesList'
 import ManualSpotifyMatch from './ManualSpotifyMatch'
 import { SpotifyEmbedPlayer } from './SpotifyEmbedPlayer'
@@ -43,29 +50,27 @@ function useRowDraftModified(row: TrackRow): boolean {
     (listener: () => void) => draftsStore.subscribe(row.id, listener),
     [row.id],
   )
-  const getSnapshot = useCallback(() => {
-    const draft = draftsStore.get(row.id)
-    if (!draft) return false
-    return (
-      draft.artist !== row.working.artist ||
-      draft.title !== row.working.title ||
-      draft.version !== row.working.version ||
-      draft.note !== row.working.note
-    )
-  }, [row.id, row.working])
+  const getSnapshot = useCallback(() => isRowDraftModified(row), [row])
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 export function Inspector({
   row,
+  matchingRules,
   busy,
   jobs,
   spotifyConnected,
+  autoAdvance,
+  onAutoAdvanceChange,
+  showShortcuts,
+  onToggleShortcuts,
   onClose,
   onPatch,
+  onQuickDecision,
   onLink,
   onSearch,
   onExternal,
+  vkToggleRef,
   width,
   panelRef,
   layout = 'parallel',
@@ -75,14 +80,21 @@ export function Inspector({
   onNext,
 }: {
   row: TrackRow
+  matchingRules: MatchingRules
   busy: boolean
   jobs: JobStatus[]
   spotifyConnected: boolean
+  autoAdvance: boolean
+  onAutoAdvanceChange: (next: boolean) => void
+  showShortcuts: boolean
+  onToggleShortcuts: () => void
   onClose: () => void
   onPatch: (p: Partial<Working>) => Promise<boolean>
+  onQuickDecision: (patch: Partial<Working>, options?: { advance?: boolean }) => Promise<boolean>
   onLink: () => void
   onSearch: () => Promise<string | undefined>
   onExternal: (url: string) => void
+  vkToggleRef?: MutableRefObject<(() => void) | null>
   width?: number
   panelRef?: RefObject<HTMLElement | null>
   layout?: 'parallel' | 'sequential'
@@ -136,6 +148,20 @@ export function Inspector({
     setPlayingSpotifyId(null)
   })
 
+  const toggleVKRef = useRef<() => void>(() => {})
+  toggleVKRef.current = () => {
+    if (!busy && row.source.availability !== 'blocked') {
+      void vkAudio.toggle()
+    }
+  }
+  useEffect(() => {
+    if (!vkToggleRef) return
+    vkToggleRef.current = () => toggleVKRef.current()
+    return () => {
+      vkToggleRef.current = null
+    }
+  }, [vkToggleRef])
+
   const handleToggleSpotify = (trackId: string) => {
     setManualPreview(false)
     void vkAudio.stop()
@@ -145,6 +171,11 @@ export function Inspector({
   const chosenSpotifyId = row.working.spotify
     ? spotifyTrackId(row.working.spotify.uri || row.working.spotify.url)
     : null
+  const hasDecision =
+    excluded ||
+    row.working.destination !== 'unresolved' ||
+    row.working.localPending ||
+    row.working.reviewDeferred
 
   const vkOriginalSection = (
     <VKOriginalCard
@@ -171,17 +202,90 @@ export function Inspector({
       <p className="destination-state">
         Текущее назначение:{' '}
         <strong>
-          {row.working.destination === 'spotify'
-            ? 'Spotify'
-            : row.working.destination === 'local'
-              ? 'локальный файл'
-              : row.working.localPending
-                ? 'локальный файл (ожидает привязки)'
-                : row.working.reviewDeferred
-                  ? 'разобрать позже'
-                  : 'не выбрано'}
+          {excluded
+            ? 'исключена'
+            : row.working.destination === 'spotify'
+              ? 'Spotify'
+              : row.working.destination === 'local'
+                ? 'локальный файл'
+                : row.working.localPending
+                  ? 'локальный файл (ожидает привязки)'
+                  : row.working.reviewDeferred
+                    ? 'разобрать позже'
+                    : 'не выбрано'}
         </strong>
       </p>
+      <div className="button-row inspector-decisions" role="group" aria-label="Решение по записи">
+        {!excluded ? (
+          <>
+            <button
+              type="button"
+              disabled={busy || modified}
+              aria-pressed={row.working.destination === 'unresolved' && row.working.localPending}
+              title="Нужен локальный файл (L)"
+              onClick={() => void onQuickDecision(DECISION_PATCHES.localPending, { advance: true })}
+            >
+              <FileAudio size={14} aria-hidden="true" />
+              Нужен локальный файл
+              <kbd className="hotkey-hint" aria-hidden="true">
+                L
+              </kbd>
+            </button>
+            <button
+              type="button"
+              disabled={busy || modified}
+              aria-pressed={row.working.destination === 'unresolved' && row.working.reviewDeferred}
+              title="Разобрать позже (D)"
+              onClick={() => void onQuickDecision(DECISION_PATCHES.defer, { advance: true })}
+            >
+              <Clock size={14} aria-hidden="true" />
+              Разобрать позже
+              <kbd className="hotkey-hint" aria-hidden="true">
+                D
+              </kbd>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              title="Исключить (X)"
+              onClick={() => void onQuickDecision(DECISION_PATCHES.exclude, { advance: true })}
+            >
+              <Ban size={14} aria-hidden="true" />
+              Исключить
+              <kbd className="hotkey-hint" aria-hidden="true">
+                X
+              </kbd>
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            title="Вернуть в перенос (X)"
+            onClick={() => void onQuickDecision(DECISION_PATCHES.restore, { advance: false })}
+          >
+            <ListPlus size={14} aria-hidden="true" />
+            Вернуть в перенос
+            <kbd className="hotkey-hint" aria-hidden="true">
+              X
+            </kbd>
+          </button>
+        )}
+        {hasDecision && (
+          <button
+            type="button"
+            disabled={busy}
+            title="Сбросить решение (R)"
+            onClick={() => void onQuickDecision(DECISION_PATCHES.reset, { advance: false })}
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+            Сбросить решение
+            <kbd className="hotkey-hint" aria-hidden="true">
+              R
+            </kbd>
+          </button>
+        )}
+      </div>
       <div className="button-row inspector-action-row">
         <button
           type="button"
@@ -321,12 +425,15 @@ export function Inspector({
 
       <CandidatesList
         row={row}
+        matchingRules={matchingRules}
         busy={busy}
         modified={modified}
         searching={searching}
         playingSpotifyId={playingSpotifyId}
         onToggleSpotify={handleToggleSpotify}
-        onSelectCandidate={(candidate) => onPatch({ spotify: candidate, destination: 'spotify' })}
+        onSelectCandidate={(candidate) =>
+          onQuickDecision({ spotify: candidate, destination: 'spotify' }, { advance: true })
+        }
         onExternal={onExternal}
       />
     </div>
@@ -382,6 +489,18 @@ export function Inspector({
           <p>{row.working.artist || 'Без исполнителя'}</p>
         </div>
         <div className="inspector-heading-controls">
+          <label
+            className="inspector-auto-advance"
+            title="После решения сразу открывать следующую запись"
+          >
+            <input
+              type="checkbox"
+              aria-label="Автопереход к следующей записи"
+              checked={autoAdvance}
+              onChange={(event) => onAutoAdvanceChange(event.target.checked)}
+            />
+            <span>Авто</span>
+          </label>
           <div
             className="inspector-track-navigation"
             role="group"
@@ -404,6 +523,13 @@ export function Inspector({
               <ChevronRight size={17} aria-hidden="true" />
             </IconButton>
           </div>
+          <IconButton
+            title="Горячие клавиши"
+            aria-expanded={showShortcuts}
+            onClick={onToggleShortcuts}
+          >
+            <Keyboard size={15} aria-hidden="true" />
+          </IconButton>
           {onLayoutChange && (
             <div className="inspector-layout-toggle" role="group" aria-label="Расположение блоков">
               <button
@@ -431,6 +557,38 @@ export function Inspector({
           </IconButton>
         </div>
       </div>
+
+      {showShortcuts && (
+        <div className="inspector-shortcuts-bar" role="region" aria-label="Горячие клавиши разбора">
+          <span>
+            <kbd>↓</kbd>/<kbd>↑</kbd> или <kbd>J</kbd>/<kbd>K</kbd> переход
+          </span>
+          <span>
+            <kbd>1</kbd>–<kbd>5</kbd> вариант Spotify
+          </span>
+          <span>
+            <kbd>L</kbd> нужен файл
+          </span>
+          <span>
+            <kbd>D</kbd> на потом
+          </span>
+          <span>
+            <kbd>X</kbd> исключить
+          </span>
+          <span>
+            <kbd>R</kbd> сброс
+          </span>
+          <span>
+            <kbd>Пробел</kbd> слушать VK
+          </span>
+          <span>
+            <kbd>Ctrl+Z</kbd> отмена
+          </span>
+          <span>
+            <kbd>Esc</kbd> закрыть
+          </span>
+        </div>
+      )}
 
       <div className="inspector-scroll-area">
         {layout === 'parallel' ? (

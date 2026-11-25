@@ -59,10 +59,7 @@ test('archive, corrections, repeats, exclusion, undo, restart and settings', asy
     await expect(
       page.getByRole('row', { name: 'Запись 1: Исправленная песня', exact: true }),
     ).toBeVisible()
-    await page
-      .locator('.selection-bar')
-      .getByRole('button', { name: 'Исключить', exact: true })
-      .click()
+    await page.locator('.inspector').getByRole('button', { name: 'Исключить', exact: true }).click()
     const state = await getAppState(page)
     expect(state.collections[0].rows).toHaveLength(3)
     expect(state.collections[0].rows[0].source.title).toBe('Песня (Remix)')
@@ -258,7 +255,7 @@ test('exclusion action stays disabled while saving and preserves the row after a
       )
     })
     const exclude = page
-      .locator('.selection-bar')
+      .locator('.inspector')
       .getByRole('button', { name: 'Исключить', exact: true })
     await exclude.click()
     await expect(exclude).toBeDisabled()

@@ -1,12 +1,23 @@
 import { ListFilter, Search, ShieldCheck, X } from 'lucide-react'
-import { destinationLabels as labels, type LibraryFilter } from '../../../../core/library'
-import { searchResultLabels, type SearchResultGroup } from '../../../../core/matching'
+import {
+  destinationLabels as labels,
+  librarySortLabels,
+  type LibraryFilter,
+  type LibrarySort,
+} from '../../../../core/library'
+import {
+  reviewReasonLabels,
+  searchResultLabels,
+  type ReviewReason,
+  type SearchResultGroup,
+} from '../../../../core/matching'
 import { formatCount } from '../../../../shared/ru'
 import { SpotifyIcon } from '../../components/brand/BrandIcons'
 import ExplainedButton from '../../components/ui/ExplainedButton'
 import IconButton from '../../components/ui/IconButton'
 
 const quickFilters: LibraryFilter[] = ['all', 'unresolved', 'spotify', 'local', 'excluded']
+const reviewReasons: ReviewReason[] = ['duration', 'version', 'artist', 'mismatch']
 
 export function CollectionQuickFilters({
   query,
@@ -50,6 +61,11 @@ export function LibraryToolbar({
   onFilterChange,
   resultFilter,
   onResultFilterChange,
+  reviewReason,
+  onReviewReasonChange,
+  reviewReasonCounts,
+  sort,
+  onSortChange,
   onResetFilters,
   baseCount,
   destinationCounts,
@@ -66,6 +82,11 @@ export function LibraryToolbar({
   onFilterChange: (f: LibraryFilter) => void
   resultFilter: 'all' | SearchResultGroup
   onResultFilterChange: (rf: 'all' | SearchResultGroup) => void
+  reviewReason: 'all' | ReviewReason
+  onReviewReasonChange: (reason: 'all' | ReviewReason) => void
+  reviewReasonCounts: Record<ReviewReason, number>
+  sort: LibrarySort
+  onSortChange: (sort: LibrarySort) => void
   onResetFilters: () => void
   baseCount: number
   destinationCounts: Record<LibraryFilter, number>
@@ -76,6 +97,12 @@ export function LibraryToolbar({
   onSelectAllVisible: () => void
   onSelectMatches: () => void
 }) {
+  const hasActiveControls =
+    Boolean(query) ||
+    filter !== 'all' ||
+    resultFilter !== 'all' ||
+    reviewReason !== 'all' ||
+    sort !== 'vk'
   return (
     <>
       <div className="library-tools">
@@ -83,10 +110,21 @@ export function LibraryToolbar({
           <Search size={17} aria-hidden="true" />
           <input
             aria-label="Найти запись"
-            placeholder="Исполнитель, название или ID VK"
+            placeholder="Исполнитель, название или ID VK · «|» или, «-слово» исключить"
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
           />
+          {query && (
+            <button
+              type="button"
+              className="search-clear-btn"
+              aria-label="Очистить поиск"
+              title="Очистить поиск"
+              onClick={() => onQueryChange('')}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
         <label className="library-filter">
           <span>Решение о переносе</span>
@@ -123,12 +161,37 @@ export function LibraryToolbar({
             ))}
           </select>
         </label>
-        {(query || filter !== 'all' || resultFilter !== 'all') && (
+        {hasActiveControls && (
           <IconButton title="Сбросить фильтры" onClick={onResetFilters}>
             <X size={16} aria-hidden="true" />
           </IconButton>
         )}
       </div>
+      {resultFilter === 'review' && resultCounts.review > 0 && (
+        <div className="review-subfilters" role="group" aria-label="Причина проверки">
+          <button
+            type="button"
+            aria-pressed={reviewReason === 'all'}
+            onClick={() => onReviewReasonChange('all')}
+          >
+            Все <span>{formatCount(resultCounts.review)}</span>
+          </button>
+          {reviewReasons.map((reason) => {
+            const count = reviewReasonCounts[reason]
+            return (
+              <button
+                key={reason}
+                type="button"
+                disabled={!count && reviewReason !== reason}
+                aria-pressed={reviewReason === reason}
+                onClick={() => onReviewReasonChange(reason)}
+              >
+                {reviewReasonLabels[reason]} <span>{formatCount(count)}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
       <div className="table-selection-tools">
         <button disabled={!visibleCount || busy} onClick={onSelectAllVisible}>
           Выделить выборку ({formatCount(visibleCount)})
@@ -146,6 +209,21 @@ export function LibraryToolbar({
         >
           Выделить совпадения ({formatCount(matchingCount)})
         </ExplainedButton>
+        <label className="library-sort">
+          <span>Порядок</span>
+          <select
+            aria-label="Сортировка списка"
+            title="Меняет только порядок показа в таблице. Исходный порядок VK в архиве и переносе сохраняется."
+            value={sort}
+            onChange={(event) => onSortChange(event.target.value as LibrarySort)}
+          >
+            {Object.entries(librarySortLabels).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
         <span className="selection-help">
           Shift + клик — выделить диапазон. Подтверждаются только записи без решения.
         </span>

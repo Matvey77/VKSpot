@@ -4,7 +4,7 @@ import { ArrowRight, Search } from 'lucide-react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { type MatchingRules, type TrackRow } from '../../../../../shared/types'
 import { analyzeRow, destinationLabels, formatDuration } from '../../../../../core/library'
-import { searchResultLabels } from '../../../../../core/matching'
+import { formatReviewBadge, searchResultLabels } from '../../../../../core/matching'
 import { tableColumns, useColumnSizing } from './useColumnSizing'
 
 type TableProps = {
@@ -124,9 +124,22 @@ const VisibleRow = memo(function VisibleRow({
         </div>
       </div>
       <div role="cell" className="cell cell-result">
-        <span className={`status-tag result-${item.searchGroup}`}>
-          {searchResultLabels[item.searchGroup]}
-        </span>
+        {item.searchGroup === 'review' ? (
+          <span
+            className="status-tag result-review"
+            title={
+              item.reviewDiagnosis?.bestCandidate
+                ? `${searchResultLabels.review} · лучший вариант: ${item.reviewDiagnosis.bestCandidate.title} — ${item.reviewDiagnosis.bestCandidate.artists.join(', ')} (${formatDuration(item.reviewDiagnosis.bestCandidate.duration)})`
+                : searchResultLabels.review
+            }
+          >
+            {formatReviewBadge(item.reviewDiagnosis)}
+          </span>
+        ) : (
+          <span className={`status-tag result-${item.searchGroup}`}>
+            {searchResultLabels[item.searchGroup]}
+          </span>
+        )}
       </div>
       <div role="cell" className="cell cell-status">
         <span className={`status-tag ${item.destination}`}>
@@ -252,12 +265,25 @@ export const TrackTable = memo(function TrackTable({
     virtual.scrollToOffset(0)
   }, [resetKey, virtual])
 
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+  useEffect(() => {
+    if (!focusedId) return
+    const index = rowsRef.current.findIndex((row) => row.id === focusedId)
+    if (index < 0) return
+    virtual.scrollToIndex(index, { align: 'auto' })
+  }, [focusedId, virtual])
+
   const handleRowKeyDown = useCallback(
     (row: TrackRow, event: React.KeyboardEvent<HTMLDivElement>) => {
       if (event.target !== event.currentTarget) return
       const current = selection.current
       if (event.key === 'Enter' || event.key === ' ') {
+        if (event.key === ' ' && !event.shiftKey && current.focusedId === row.id) {
+          return
+        }
         event.preventDefault()
+        event.stopPropagation()
         if (event.key === ' ' && event.shiftKey) selectRow(row.id, true, true)
         else current.onFocus(row.id)
         return
@@ -279,6 +305,11 @@ export const TrackTable = memo(function TrackTable({
       event.preventDefault()
       const nextRow = current.rows[targetIndex]
       if (!nextRow || nextRow.id === row.id) return
+      if (current.focusedId && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+        event.stopPropagation()
+        current.onFocus(nextRow.id)
+        return
+      }
       setActiveRowId(nextRow.id)
       pendingFocusId.current = nextRow.id
       virtual.scrollToIndex(targetIndex, { align: 'auto' })

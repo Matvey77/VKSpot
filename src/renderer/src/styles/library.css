@@ -263,6 +263,50 @@
 .library-tools .search-input input:focus-visible {
   outline: 0;
 }
+.search-clear-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  flex: none;
+}
+.search-clear-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.review-subfilters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 var(--space-md);
+  flex: none;
+}
+.review-subfilters button {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.review-subfilters button span {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.review-subfilters button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.review-subfilters button[aria-pressed='true'] {
+  background: var(--selected);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
 .filter-select {
   display: flex;
   align-items: center;
@@ -310,6 +354,19 @@
   height: 30px;
   font-size: 12px;
   background: transparent;
+}
+.library-sort {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.library-sort select {
+  height: 30px;
+  font-size: 12px;
+  padding: 0 8px;
 }
 .table-selection-tools .selection-help {
   flex-basis: 100%;
@@ -563,5 +620,15 @@
   max-width: none;
 }
 .collection-footer > span:last-child {
+  font-size: 11px;
+}
+.sort-order-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.inline-reset-sort {
+  height: auto;
+  padding: 0;
   font-size: 11px;
 }

@@ -200,7 +200,7 @@ test('table opens first, filters statuses and confirms an entire virtualized mat
     expect(await page.getByRole('row').count()).toBeLessThan(80)
     for (const [position, title, status] of [
       [1, 'Plain Song', 'Совпадают данные'],
-      [3, 'Version (Remix)', 'Проверить версию'],
+      [3, 'Version (Remix)', 'Ремикс / версия'],
       [4, 'Missing', 'Ничего не найдено'],
       [5, 'Pending', 'Не искали'],
       [6, 'Need file', 'Нужен файл'],

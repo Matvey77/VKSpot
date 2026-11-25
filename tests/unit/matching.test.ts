@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { createCollection, makePlan, parseImport } from '../../src/core/collection'
 import {
+  assessCandidates,
+  diagnoseReviewRow,
   extractFeatures,
+  formatDurationDelta,
+  formatReviewBadge,
   hasVersionConflict,
   metadataMatch,
   reviewGroup,
@@ -706,5 +710,72 @@ describe('conservative metadata review', () => {
       artists: [],
     })
     expect(metadataMatch(entry, defaultMatchingRules)).toBeNull()
+  })
+
+  it('detects standalone MASH tags and diagnoses review rows accurately', () => {
+    const mash = row()
+    mash.working.artist = 'WHYK3NNY, FRIENDLY THUG 52NGG'
+    mash.working.title = 'All My Members CEO (MASH)'
+    mash.working.searchedQuery = searchText(mash.working)
+    mash.working.candidates = [
+      {
+        ...candidate,
+        artists: ['FRIENDLY THUG 52 NGG'],
+        title: 'All My Members CEO',
+        duration: 150,
+      },
+    ]
+    expect(metadataMatch(mash)).toBeNull()
+    expect(reviewGroup(mash)).toBe('review')
+    expect(diagnoseReviewRow(mash)?.reason).toBe('version')
+    expect(formatReviewBadge(diagnoseReviewRow(mash))).toBe('Ремикс / версия')
+
+    // Matching mash-up on both sides remains an exact match
+    const bothMash = row()
+    bothMash.working.artist = 'Bobby Pickett'
+    bothMash.working.title = 'Monster Mash'
+    bothMash.source.duration = 190
+    bothMash.working.searchedQuery = searchText(bothMash.working)
+    bothMash.working.candidates = [
+      { ...candidate, artists: ['Bobby Pickett'], title: 'Monster Mash', duration: 190 },
+    ]
+    expect(reviewGroup(bothMash)).toBe('exact')
+    expect(diagnoseReviewRow(bothMash)).toBeNull()
+
+    // Duration-only mismatch
+    const durationOnly = row()
+    durationOnly.source.duration = 160
+    durationOnly.working.candidates = [{ ...candidate, duration: 168 }]
+    const durDiag = diagnoseReviewRow(durationOnly)
+    expect(durDiag?.reason).toBe('duration')
+    expect(durDiag?.signedDurationDifference).toBe(8)
+    expect(formatReviewBadge(durDiag)).toBe('Время +8с')
+
+    // Artist mismatch with matching title
+    const artistDiff = row()
+    artistDiff.working.candidates = [{ ...candidate, artists: ['Someone Else'] }]
+    expect(diagnoseReviewRow(artistDiff)?.reason).toBe('artist')
+    expect(formatReviewBadge(diagnoseReviewRow(artistDiff))).toBe('Другой артист')
+
+    // Completely unrelated candidates
+    const unrelated = row()
+    unrelated.working.candidates = [{ ...candidate, artists: ['Other'], title: 'Different Track' }]
+    expect(diagnoseReviewRow(unrelated)?.reason).toBe('mismatch')
+    expect(formatReviewBadge(diagnoseReviewRow(unrelated))).toBe('Непохожие')
+
+    // Candidate assessment preserves order and formats signed deltas
+    const assessed = assessCandidates(durationOnly)
+    expect(assessed).toHaveLength(1)
+    expect(assessed[0]).toMatchObject({
+      artistMatches: true,
+      titleMatches: true,
+      versionConflict: false,
+      signedDurationDifference: 8,
+    })
+    expect(formatDurationDelta(0)).toBe('0с')
+    expect(formatDurationDelta(-0.2)).toBe('0с')
+    expect(formatDurationDelta(-12)).toBe('−12с')
+    expect(formatDurationDelta(7)).toBe('+7с')
+    expect(formatDurationDelta(null)).toBeNull()
   })
 })

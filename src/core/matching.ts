@@ -30,11 +30,18 @@ export { normalized, extractFeatures, transliterateRuToEn } from './matching-nor
 export type ReviewGroup =
   'pending' | 'exact' | 'review' | 'missing' | 'local-pending' | 'deferred' | 'ready'
 export type SearchResultGroup = 'pending' | 'exact' | 'review' | 'missing'
+export type ReviewReason = 'duration' | 'version' | 'artist' | 'mismatch'
 export const searchResultLabels: Record<SearchResultGroup, string> = {
   pending: 'Не искали',
   exact: 'Совпадают данные',
   review: 'Проверить версию',
   missing: 'Ничего не найдено',
+}
+export const reviewReasonLabels: Record<ReviewReason, string> = {
+  duration: 'Почти совпадают',
+  version: 'Ремиксы и версии',
+  artist: 'Другой артист',
+  mismatch: 'Непохожие',
 }
 
 export const searchText = (working: Pick<Working, 'artist' | 'title' | 'version'>): string =>
@@ -443,6 +450,152 @@ export function hasVersionConflict(
 ): boolean {
   if (!rules.identicalVersions) return false
   return hasVersionConflictWithContext(prepareRowContext(row, rules), candidate, rules).conflict
+}
+
+export type CandidateAssessment = {
+  candidate: SpotifyTrack
+  artistMatches: boolean
+  titleMatches: boolean
+  durationDifference: number | null
+  signedDurationDifference: number | null
+  versionConflict: boolean
+  score: number
+}
+
+export type ReviewDiagnosis = {
+  reason: ReviewReason
+  bestCandidate: SpotifyTrack | null
+  durationDifference: number | null
+  signedDurationDifference: number | null
+  bestScore: number
+}
+
+function assessCandidatesWithContext(
+  ctx: RowContext,
+  row: TrackRow,
+  rules: MatchingRules,
+): CandidateAssessment[] {
+  return row.working.candidates.map((candidate) => {
+    const versionCheck = hasVersionConflictWithContext(ctx, candidate, rules)
+    const evidence = candidateEvidenceWithContext(
+      ctx,
+      row,
+      candidate,
+      rules,
+      false,
+      versionCheck.candTitleNorm,
+    )
+    const signedDurationDifference =
+      row.source.duration === null ? null : Math.round(candidate.duration - row.source.duration)
+    const durationDifference = evidence.durationDifference
+    const versionConflict = versionCheck.conflict
+    let score = 0
+    if (evidence.artistMatches && evidence.titleMatches && !versionConflict) score += 1000
+    if (evidence.artistMatches && evidence.titleMatches) score += 500
+    if (evidence.titleMatches) score += 250
+    if (evidence.artistMatches) score += 120
+    if (!versionConflict) score += 40
+    if (durationDifference !== null) {
+      score += Math.max(0, 30 - Math.min(30, durationDifference))
+    }
+    return {
+      candidate,
+      artistMatches: evidence.artistMatches,
+      titleMatches: evidence.titleMatches,
+      durationDifference,
+      signedDurationDifference,
+      versionConflict,
+      score,
+    }
+  })
+}
+
+export function assessCandidates(
+  row: TrackRow,
+  rules: MatchingRules = defaultMatchingRules,
+): CandidateAssessment[] {
+  if (!row.working.candidates.length) return []
+  return assessCandidatesWithContext(prepareRowContext(row, rules), row, rules)
+}
+
+export function diagnoseReviewRow(
+  row: TrackRow,
+  rules: MatchingRules = defaultMatchingRules,
+): ReviewDiagnosis | null {
+  if (searchResultGroup(row, rules) !== 'review') return null
+  const ctx = prepareRowContext(row, rules)
+  const assessments = assessCandidatesWithContext(ctx, row, rules)
+
+  const durationMatches = assessments.filter(
+    (item) => item.artistMatches && item.titleMatches && !item.versionConflict,
+  )
+  let best: CandidateAssessment | null = null
+  if (durationMatches.length > 0) {
+    for (const item of durationMatches) {
+      if (
+        !best ||
+        (item.durationDifference ?? Number.POSITIVE_INFINITY) <
+          (best.durationDifference ?? Number.POSITIVE_INFINITY) ||
+        ((item.durationDifference ?? Number.POSITIVE_INFINITY) ===
+          (best.durationDifference ?? Number.POSITIVE_INFINITY) &&
+          item.score > best.score)
+      ) {
+        best = item
+      }
+    }
+  } else {
+    for (const item of assessments) {
+      if (!best || item.score > best.score) {
+        best = item
+      }
+    }
+  }
+
+  let reason: ReviewReason
+  if (durationMatches.length > 0) {
+    reason = 'duration'
+  } else if (
+    ctx.hasVersionRequirements ||
+    ctx.isRemixTitle ||
+    assessments.some((item) => item.versionConflict)
+  ) {
+    reason = 'version'
+  } else if (assessments.some((item) => item.titleMatches)) {
+    reason = 'artist'
+  } else {
+    reason = 'mismatch'
+  }
+
+  return {
+    reason,
+    bestCandidate: best?.candidate ?? null,
+    durationDifference: best?.durationDifference ?? null,
+    signedDurationDifference: best?.signedDurationDifference ?? null,
+    bestScore: best?.score ?? 0,
+  }
+}
+
+export function formatDurationDelta(signedSeconds: number | null): string | null {
+  if (signedSeconds === null || !Number.isFinite(signedSeconds)) return null
+  const rounded = Math.round(signedSeconds)
+  if (rounded === 0) return '0с'
+  return rounded > 0 ? `+${rounded}с` : `−${Math.abs(rounded)}с`
+}
+
+export function formatReviewBadge(diagnosis: ReviewDiagnosis | null): string {
+  if (!diagnosis) return searchResultLabels.review
+  switch (diagnosis.reason) {
+    case 'duration': {
+      const delta = formatDurationDelta(diagnosis.signedDurationDifference)
+      return delta && delta !== '0с' ? `Время ${delta}` : 'Почти совпадают'
+    }
+    case 'version':
+      return 'Ремикс / версия'
+    case 'artist':
+      return 'Другой артист'
+    case 'mismatch':
+      return 'Непохожие'
+  }
 }
 
 export const MATCH_DURATION_TOLERANCE_SECONDS = 5

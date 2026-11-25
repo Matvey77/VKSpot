@@ -3,6 +3,7 @@ import { formatCount } from '../../../../shared/ru'
 import type { Working } from '../../../../shared/types'
 import ExplainedButton from '../../components/ui/ExplainedButton'
 import IconButton from '../../components/ui/IconButton'
+import { DECISION_PATCHES } from './review-decisions'
 
 export function SelectionBulkBar({
   selectedCount,
@@ -53,51 +54,24 @@ export function SelectionBulkBar({
         <button
           disabled={busy}
           title="Сбросить решение и вернуть выбранные записи в статус «Нужен выбор»"
-          onClick={() =>
-            onPatchSelected({
-              destination: 'unresolved',
-              spotify: null,
-              localPending: false,
-              reviewDeferred: false,
-              local: null,
-              excluded: false,
-            })
-          }
+          onClick={() => onPatchSelected(DECISION_PATCHES.reset)}
         >
           <RotateCcw size={14} aria-hidden="true" />
           Сбросить решение
         </button>
-        <button disabled={busy} onClick={() => onPatchSelected({ excluded: true })}>
+        <button disabled={busy} onClick={() => onPatchSelected(DECISION_PATCHES.exclude)}>
           <Ban size={14} aria-hidden="true" />
           Исключить
         </button>
-        <button disabled={busy} onClick={() => onPatchSelected({ excluded: false })}>
+        <button disabled={busy} onClick={() => onPatchSelected(DECISION_PATCHES.restore)}>
           <ListPlus size={14} aria-hidden="true" />
           Вернуть в перенос
         </button>
-        <button
-          disabled={busy}
-          onClick={() =>
-            onPatchSelected({
-              destination: 'unresolved',
-              localPending: false,
-              reviewDeferred: true,
-            })
-          }
-        >
+        <button disabled={busy} onClick={() => onPatchSelected(DECISION_PATCHES.defer)}>
           <Clock size={14} aria-hidden="true" />
           Разобрать позже
         </button>
-        <button
-          disabled={busy}
-          onClick={() =>
-            onPatchSelected({
-              destination: 'unresolved',
-              localPending: true,
-              reviewDeferred: false,
-            })
-          }
-        >
+        <button disabled={busy} onClick={() => onPatchSelected(DECISION_PATCHES.localPending)}>
           <FileAudio size={14} aria-hidden="true" />
           Нужен локальный файл
         </button>

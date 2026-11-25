@@ -5,8 +5,9 @@ import {
   filterLibraryRows,
   summarizeCollection,
   type LibraryFilter,
+  type LibrarySort,
 } from '../../../../core/library'
-import type { SearchResultGroup } from '../../../../core/matching'
+import type { ReviewReason, SearchResultGroup } from '../../../../core/matching'
 
 export function useLibraryRows(
   collection: Collection | undefined,
@@ -15,6 +16,8 @@ export function useLibraryRows(
   filter: LibraryFilter,
   resultFilter: 'all' | SearchResultGroup,
   selected: Set<string>,
+  reviewReason: 'all' | ReviewReason = 'all',
+  sort: LibrarySort = 'vk',
 ) {
   const deferredQuery = useDeferredValue(query)
   const summary = useMemo(() => summarizeCollection(collection, rules), [collection, rules])
@@ -25,8 +28,9 @@ export function useLibraryRows(
   }, [collection?.rows])
 
   const filtered = useMemo(
-    () => filterLibraryRows(collection, rules, deferredQuery, filter, resultFilter),
-    [collection, rules, deferredQuery, filter, resultFilter],
+    () =>
+      filterLibraryRows(collection, rules, deferredQuery, filter, resultFilter, reviewReason, sort),
+    [collection, rules, deferredQuery, filter, resultFilter, reviewReason, sort],
   )
   const visibleIds = useMemo(() => new Set(filtered.rows.map((row) => row.id)), [filtered.rows])
 

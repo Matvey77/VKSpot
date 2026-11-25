@@ -100,7 +100,7 @@ test('independent filters, exposed decisions and manual Spotify links preserve s
     await page.getByRole('row', { name: 'Запись 4: Worldwide', exact: true }).click()
     const inspector = page.locator('.inspector')
     await expect(inspector).toBeVisible()
-    await expect(page.locator('.selection-bar')).toContainText('Выбрано 1')
+    await expect(page.locator('.selection-bar')).toHaveCount(0)
     await inspector.getByRole('button', { name: 'Указать трек Spotify', exact: true }).click()
     const link = inspector.getByLabel('Ссылка или URI трека Spotify', { exact: true })
     await link.fill('https://open.spotify.com/playlist/' + 'b'.repeat(22))
@@ -275,10 +275,8 @@ test('table inspector supports resizing, layout toggle (parallel/sequential), re
     await expect(inspector).toBeVisible()
     await expect(inspector).toHaveClass(/layout-parallel/)
 
-    // 3. Selection bar and Reset Decision button
-    const resetBtn = page
-      .locator('.selection-bar')
-      .getByRole('button', { name: 'Сбросить решение', exact: true })
+    // 3. Reset Decision button inside inspector
+    const resetBtn = inspector.getByRole('button', { name: 'Сбросить решение', exact: true })
     await expect(resetBtn).toBeVisible()
     await expect(resetBtn).toContainText('Сбросить решение')
 
@@ -345,10 +343,7 @@ test('empty search explains the saved query and an individual local-file decisio
     await expect(inspector.locator('.candidate-empty')).toContainText(
       'Пустой ответ не означает, что трека нет в Spotify',
     )
-    await page
-      .locator('.selection-bar')
-      .getByRole('button', { name: 'Нужен локальный файл', exact: true })
-      .click()
+    await inspector.getByRole('button', { name: 'Нужен локальный файл', exact: true }).click()
     await expect(inspector.locator('.destination-state')).toContainText('ожидает привязки')
     await mkdir('.local/evidence/decisions', { recursive: true })
     await page.screenshot({ path: '.local/evidence/decisions/desktop.png' })
@@ -363,10 +358,7 @@ test('empty search explains the saved query and an individual local-file decisio
     )
     await page.getByRole('button', { name: 'Отменить последнюю правку', exact: true }).click()
     await expect(inspector.locator('.destination-state')).toContainText('не выбрано')
-    await page
-      .locator('.selection-bar')
-      .getByRole('button', { name: 'Нужен локальный файл', exact: true })
-      .click()
+    await inspector.getByRole('button', { name: 'Нужен локальный файл', exact: true }).click()
     app = await ctx.relaunch()
     page = await app.firstWindow()
     await openLibrary(page)
@@ -388,12 +380,12 @@ test('empty search explains the saved query and an individual local-file decisio
     expect(saved.rows.map((row) => row.source)).toEqual(original.rows.map((row) => row.source))
     expect(saved.sourceHash).toBe(original.sourceHash)
     await page
-      .locator('.selection-bar')
+      .locator('.inspector')
       .getByRole('button', { name: 'Разобрать позже', exact: true })
       .click()
     await expect(page.locator('.destination-state')).toContainText('разобрать позже')
     await page
-      .locator('.selection-bar')
+      .locator('.inspector')
       .getByRole('button', { name: 'Сбросить решение', exact: true })
       .click()
     await expect(page.locator('.destination-state')).toContainText('не выбрано')

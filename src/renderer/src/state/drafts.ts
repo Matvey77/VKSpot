@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react'
-import type { Working } from '../../../shared/types'
+import type { TrackRow, Working } from '../../../shared/types'
 
 export type RowDraft = Pick<Working, 'artist' | 'title' | 'version' | 'note'>
 
@@ -73,4 +73,15 @@ export function useRowDraft(
     [rowId],
   )
   return [draft, setDraft]
+}
+
+export function isRowDraftModified(row: TrackRow): boolean {
+  const draft = draftsStore.get(row.id)
+  if (!draft) return false
+  return (
+    draft.artist !== row.working.artist ||
+    draft.title !== row.working.title ||
+    draft.version !== row.working.version ||
+    draft.note !== row.working.note
+  )
 }

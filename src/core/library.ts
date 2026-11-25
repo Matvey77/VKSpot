@@ -1,15 +1,24 @@
 import { defaultMatchingRules } from '../shared/defaults'
-import { type Collection, type MatchingRules, type TrackRow } from '../shared/types'
+import { type Collection, type MatchingRules, type TrackRow, type Working } from '../shared/types'
 import {
+  diagnoseReviewRow,
   reviewGroup,
   searchResultGroup,
-  type SearchResultGroup,
+  type ReviewDiagnosis,
+  type ReviewReason,
   type ReviewGroup,
+  type SearchResultGroup,
 } from './matching'
 import { hasNonAscii, matchingRulesMask } from './matching-normalize'
 
 export type LibraryFilter =
   'all' | 'unresolved' | 'spotify' | 'local' | 'local-pending' | 'deferred' | 'excluded' | 'blocked'
+export type LibrarySort = 'vk' | 'artist' | 'similarity'
+export const librarySortLabels: Record<LibrarySort, string> = {
+  vk: 'Порядок VK',
+  artist: 'По исполнителю',
+  similarity: 'Сначала похожие',
+}
 export const destinationLabels: Record<LibraryFilter, string> = {
   all: 'Все записи',
   unresolved: 'Нужен выбор',
@@ -39,6 +48,12 @@ export const emptyDestinations = (): Record<LibraryFilter, number> => ({
   excluded: 0,
   blocked: 0,
 })
+export const emptyReviewReasons = (): Record<ReviewReason, number> => ({
+  duration: 0,
+  version: 0,
+  artist: 0,
+  mismatch: 0,
+})
 export const destinationStatus = (row: TrackRow): LibraryFilter =>
   row.working.excluded
     ? 'excluded'
@@ -63,6 +78,45 @@ function normalizeSearchText(value: string): string {
   return hasNonAscii(value) ? value.normalize('NFKC').toLowerCase() : value.toLowerCase()
 }
 
+export type SearchQueryBranch = {
+  include: string[]
+  exclude: string[]
+}
+
+export function parseSearchQuery(raw: string): SearchQueryBranch[] {
+  const trimmed = raw.trim()
+  if (!trimmed) return []
+  const normalized = normalizeSearchText(trimmed)
+  const branches: SearchQueryBranch[] = []
+  for (const rawBranch of normalized.split('|')) {
+    const branchText = rawBranch.trim()
+    if (!branchText) continue
+    const include: string[] = []
+    const exclude: string[] = []
+    for (const token of branchText.split(/\s+/)) {
+      if (!token) continue
+      if (token.startsWith('-') && token.length > 1) {
+        exclude.push(token.slice(1))
+      } else {
+        include.push(token)
+      }
+    }
+    if (include.length > 0 || exclude.length > 0) {
+      branches.push({ include, exclude })
+    }
+  }
+  return branches
+}
+
+function matchesSearchQuery(haystack: string, branches: SearchQueryBranch[]): boolean {
+  if (!branches.length) return true
+  return branches.some(
+    (branch) =>
+      branch.include.every((term) => haystack.includes(term)) &&
+      branch.exclude.every((term) => !haystack.includes(term)),
+  )
+}
+
 function buildRowSearch(row: TrackRow): string {
   const { working, source } = row
   const parts = [working.artist, working.title]
@@ -79,6 +133,7 @@ export type AnalyzedRow = {
   searchGroup: SearchResultGroup
   destination: LibraryFilter
   readonly search: string
+  readonly reviewDiagnosis: ReviewDiagnosis | null
 }
 const rowCache = new WeakMap<TrackRow, { key: number; result: AnalyzedRow }>()
 
@@ -95,13 +150,15 @@ function analyzeRowWithKey(row: TrackRow, rules: MatchingRules, key: number): An
   let result = cache?.key === key ? cache.result : undefined
   if (!result) {
     const group = reviewGroup(row, rules)
+    const searchGroupValue =
+      group === 'ready' || group === 'local-pending' || group === 'deferred'
+        ? searchResultGroup(row, rules)
+        : group
     let cachedSearch: string | null = null
+    let cachedDiagnosis: ReviewDiagnosis | null | undefined = undefined
     result = {
       group,
-      searchGroup:
-        group === 'ready' || group === 'local-pending' || group === 'deferred'
-          ? searchResultGroup(row, rules)
-          : group,
+      searchGroup: searchGroupValue,
       destination: destinationStatus(row),
       get search() {
         if (cachedSearch === null) {
@@ -109,10 +166,54 @@ function analyzeRowWithKey(row: TrackRow, rules: MatchingRules, key: number): An
         }
         return cachedSearch
       },
+      get reviewDiagnosis() {
+        if (cachedDiagnosis === undefined) {
+          cachedDiagnosis = searchGroupValue === 'review' ? diagnoseReviewRow(row, rules) : null
+        }
+        return cachedDiagnosis
+      },
     }
     rowCache.set(row, { key, result })
   }
   return result
+}
+
+const artistCollator = new Intl.Collator('ru', { sensitivity: 'base', numeric: true })
+
+function similarityRank(item: AnalyzedRow): number {
+  switch (item.searchGroup) {
+    case 'exact':
+      return 0
+    case 'review':
+      switch (item.reviewDiagnosis?.reason) {
+        case 'duration':
+          return 1
+        case 'artist':
+          return 2
+        case 'version':
+          return 3
+        default:
+          return 4
+      }
+    case 'missing':
+      return 5
+    case 'pending':
+      return 6
+  }
+}
+
+export function patchLeavesFilter(filter: LibraryFilter, patch: Partial<Working>): boolean {
+  if (filter === 'all' || filter === 'blocked') return false
+  if (patch.excluded === true) return filter !== 'excluded'
+  if (patch.excluded === false && patch.destination === undefined) return filter === 'excluded'
+  if (patch.destination === 'spotify') return filter !== 'spotify'
+  if (patch.destination === 'local') return filter !== 'local'
+  if (patch.destination === 'unresolved') {
+    if (patch.localPending) return filter !== 'local-pending'
+    if (patch.reviewDeferred) return filter !== 'deferred'
+    return filter !== 'unresolved'
+  }
+  return false
 }
 
 /** Facet counts include the text query and the other facet, but not their own selection. */
@@ -122,9 +223,10 @@ export function filterLibraryRows(
   query: string,
   filter: LibraryFilter,
   resultFilter: 'all' | SearchResultGroup,
+  reviewReason: 'all' | ReviewReason = 'all',
+  sort: LibrarySort = 'vk',
 ) {
-  const normalizedQuery = query.trim()
-  const terms = normalizedQuery ? normalizeSearchText(normalizedQuery).split(/\s+/) : []
+  const branches = parseSearchQuery(query)
   const resultCounts: Record<SearchResultGroup, number> = {
     pending: 0,
     exact: 0,
@@ -132,18 +234,24 @@ export function filterLibraryRows(
     missing: 0,
   }
   const destinationCounts = emptyDestinations()
+  const reviewReasonCounts = emptyReviewReasons()
   const key = matchingRulesMask(rules)
+  const activeReason = resultFilter === 'review' ? reviewReason : 'all'
+  const needDiagnosis = resultFilter === 'review' || sort === 'similarity'
   let baseCount = 0
   const rows: TrackRow[] = []
   const matchingIds: string[] = []
   for (const row of collection?.rows ?? []) {
     const item = analyzeRowWithKey(row, rules, key)
-    if (terms.length && !terms.every((term) => item.search.includes(term))) continue
+    if (branches.length && !matchesSearchQuery(item.search, branches)) continue
     const matchesDestination =
       filter === 'all' ||
       (filter === 'blocked' ? row.source.availability === 'blocked' : item.destination === filter)
     const matchesResult = resultFilter === 'all' || item.searchGroup === resultFilter
-    if (matchesResult) {
+    const diagnosis = needDiagnosis && item.searchGroup === 'review' ? item.reviewDiagnosis : null
+    const matchesReason = activeReason === 'all' || diagnosis?.reason === activeReason
+
+    if (matchesResult && matchesReason) {
       destinationCounts.all++
       destinationCounts[item.destination]++
       if (row.source.availability === 'blocked') destinationCounts.blocked++
@@ -151,13 +259,45 @@ export function filterLibraryRows(
     if (matchesDestination) {
       baseCount++
       resultCounts[item.searchGroup]++
+      if (diagnosis) {
+        reviewReasonCounts[diagnosis.reason]++
+      }
     }
-    if (matchesDestination && matchesResult) {
+    if (matchesDestination && matchesResult && matchesReason) {
       rows.push(row)
       if (item.group === 'exact') matchingIds.push(row.id)
     }
   }
-  return { baseCount, rows, matchingIds, resultCounts, destinationCounts }
+
+  if (sort === 'artist' && rows.length > 1) {
+    rows.sort((a, b) => {
+      const artistA = (a.working.artist || a.source.artist).trim()
+      const artistB = (b.working.artist || b.source.artist).trim()
+      const cmp = artistCollator.compare(artistA, artistB)
+      return cmp !== 0 ? cmp : a.position - b.position
+    })
+  } else if (sort === 'similarity' && rows.length > 1) {
+    rows.sort((a, b) => {
+      const itemA = analyzeRowWithKey(a, rules, key)
+      const itemB = analyzeRowWithKey(b, rules, key)
+      const rankA = similarityRank(itemA)
+      const rankB = similarityRank(itemB)
+      if (rankA !== rankB) return rankA - rankB
+      const diagA = itemA.reviewDiagnosis
+      const diagB = itemB.reviewDiagnosis
+      if (rankA === 1) {
+        const diffA = diagA?.durationDifference ?? Number.POSITIVE_INFINITY
+        const diffB = diagB?.durationDifference ?? Number.POSITIVE_INFINITY
+        if (diffA !== diffB) return diffA - diffB
+      }
+      const scoreA = diagA?.bestScore ?? 0
+      const scoreB = diagB?.bestScore ?? 0
+      if (scoreA !== scoreB) return scoreB - scoreA
+      return a.position - b.position
+    })
+  }
+
+  return { baseCount, rows, matchingIds, resultCounts, destinationCounts, reviewReasonCounts }
 }
 
 export type CollectionSummary = {
