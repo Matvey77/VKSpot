@@ -196,7 +196,7 @@ test('inspector triage, hotkeys, bulk auto-pruning, review sub-filters and diff 
     for (const theme of ['light', 'dark'] as const) {
       await updateAppSettings(page, { theme })
       for (const [w, h] of [
-        [1440, 960],
+        [1440, 920],
         [940, 640],
       ] as const) {
         await setWindowContentSize(app, w, h)
@@ -206,7 +206,7 @@ test('inspector triage, hotkeys, bulk auto-pruning, review sub-filters and diff 
         ).toBe(true)
       }
     }
-    await setWindowContentSize(app, 1440, 960)
+    await setWindowContentSize(app, 1440, 920)
     await page.keyboard.press('Escape')
 
     // 5. Bulk auto-pruning: select 2 remaining unresolved rows via checkboxes and mark localPending

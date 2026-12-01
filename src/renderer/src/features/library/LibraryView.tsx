@@ -367,113 +367,105 @@ export function LibraryView({
   )
   const handleClearSelection = useCallback(() => onSelectedChange(new Set()), [onSelectedChange])
 
-  useEffect(() => {
-    if (!collection) return
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (busy) return
-      if (document.querySelector('[role="dialog"]:not(.inspector)')) return
+  const keyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  keyDownRef.current = (event: KeyboardEvent) => {
+    if (!collection || busy) return
+    if (document.querySelector('[role="dialog"]:not(.inspector)')) return
 
-      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
-        if (event.code === 'KeyZ' && !isEditableEventTarget(event.target)) {
-          if (event.repeat) return
-          event.preventDefault()
-          onUndo()
-        }
-        return
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
+      if (event.code === 'KeyZ' && !isEditableEventTarget(event.target)) {
+        if (event.repeat) return
+        event.preventDefault()
+        onUndo()
       }
+      return
+    }
 
-      if (event.altKey || isEditableEventTarget(event.target)) return
-      if (!focused) return
+    if (event.altKey || isEditableEventTarget(event.target)) return
+    if (!focused) return
 
-      if (event.code === 'ArrowDown' || event.code === 'KeyJ') {
-        if (nextTargetIndex >= 0 && rows[nextTargetIndex]) {
-          event.preventDefault()
-          handleFocusRow(rows[nextTargetIndex].id)
-        }
-        return
+    if (event.code === 'ArrowDown' || event.code === 'KeyJ') {
+      if (nextTargetIndex >= 0 && rows[nextTargetIndex]) {
+        event.preventDefault()
+        handleFocusRow(rows[nextTargetIndex].id)
       }
-      if (event.code === 'ArrowUp' || event.code === 'KeyK') {
-        if (prevTargetIndex >= 0 && rows[prevTargetIndex]) {
-          event.preventDefault()
-          handleFocusRow(rows[prevTargetIndex].id)
-        }
-        return
+      return
+    }
+    if (event.code === 'ArrowUp' || event.code === 'KeyK') {
+      if (prevTargetIndex >= 0 && rows[prevTargetIndex]) {
+        event.preventDefault()
+        handleFocusRow(rows[prevTargetIndex].id)
       }
+      return
+    }
 
-      if (event.repeat) return
+    if (event.repeat) return
 
-      const candidateIndex =
-        event.code >= 'Digit1' && event.code <= 'Digit5'
-          ? Number(event.code.slice(5)) - 1
-          : event.code >= 'Numpad1' && event.code <= 'Numpad5'
-            ? Number(event.code.slice(6)) - 1
-            : -1
-      if (candidateIndex >= 0) {
-        const candidate = focused.working.candidates[candidateIndex]
-        if (candidate && !focused.working.excluded && !isRowDraftModified(focused)) {
-          event.preventDefault()
-          void handleInspectorDecision(
-            { spotify: candidate, destination: 'spotify' },
-            { advance: true },
-          )
-        }
-        return
-      }
-
-      if (event.code === 'KeyL') {
-        if (!focused.working.excluded && !isRowDraftModified(focused)) {
-          event.preventDefault()
-          void handleInspectorDecision(DECISION_PATCHES.localPending, { advance: true })
-        }
-        return
-      }
-      if (event.code === 'KeyD') {
-        if (!focused.working.excluded && !isRowDraftModified(focused)) {
-          event.preventDefault()
-          void handleInspectorDecision(DECISION_PATCHES.defer, { advance: true })
-        }
-        return
-      }
-      if (event.code === 'KeyX') {
+    const candidateIndex =
+      event.code >= 'Digit1' && event.code <= 'Digit5'
+        ? Number(event.code.slice(5)) - 1
+        : event.code >= 'Numpad1' && event.code <= 'Numpad5'
+          ? Number(event.code.slice(6)) - 1
+          : -1
+    if (candidateIndex >= 0) {
+      const candidate = focused.working.candidates[candidateIndex]
+      if (candidate && !focused.working.excluded && !isRowDraftModified(focused)) {
         event.preventDefault()
         void handleInspectorDecision(
-          focused.working.excluded ? DECISION_PATCHES.restore : DECISION_PATCHES.exclude,
-          { advance: !focused.working.excluded },
+          { spotify: candidate, destination: 'spotify' },
+          { advance: true },
         )
-        return
       }
-      if (event.code === 'KeyR') {
-        const hasDecision =
-          focused.working.excluded ||
-          focused.working.destination !== 'unresolved' ||
-          focused.working.localPending ||
-          focused.working.reviewDeferred
-        if (hasDecision) {
-          event.preventDefault()
-          void handleInspectorDecision(DECISION_PATCHES.reset, { advance: false })
-        }
-        return
+      return
+    }
+
+    if (event.code === 'KeyL') {
+      if (!focused.working.excluded && !isRowDraftModified(focused)) {
+        event.preventDefault()
+        void handleInspectorDecision(DECISION_PATCHES.localPending, { advance: true })
       }
-      if (event.code === 'Space' && !event.shiftKey) {
-        if (!isInteractiveSpaceTarget(event.target) && focused.source.availability !== 'blocked') {
-          event.preventDefault()
-          vkToggleRef.current?.()
-        }
+      return
+    }
+    if (event.code === 'KeyD') {
+      if (!focused.working.excluded && !isRowDraftModified(focused)) {
+        event.preventDefault()
+        void handleInspectorDecision(DECISION_PATCHES.defer, { advance: true })
+      }
+      return
+    }
+    if (event.code === 'KeyX') {
+      event.preventDefault()
+      void handleInspectorDecision(
+        focused.working.excluded ? DECISION_PATCHES.restore : DECISION_PATCHES.exclude,
+        { advance: !focused.working.excluded },
+      )
+      return
+    }
+    if (event.code === 'KeyR') {
+      const hasDecision =
+        focused.working.excluded ||
+        focused.working.destination !== 'unresolved' ||
+        focused.working.localPending ||
+        focused.working.reviewDeferred
+      if (hasDecision) {
+        event.preventDefault()
+        void handleInspectorDecision(DECISION_PATCHES.reset, { advance: false })
+      }
+      return
+    }
+    if (event.code === 'Space' && !event.shiftKey) {
+      if (!isInteractiveSpaceTarget(event.target) && focused.source.availability !== 'blocked') {
+        event.preventDefault()
+        vkToggleRef.current?.()
       }
     }
+  }
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => keyDownRef.current(event)
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [
-    busy,
-    collection,
-    focused,
-    handleFocusRow,
-    handleInspectorDecision,
-    nextTargetIndex,
-    onUndo,
-    prevTargetIndex,
-    rows,
-  ])
+  }, [])
 
   const canSearch = data.settings.searchProvider === 'browser' || data.spotify.connected
 
