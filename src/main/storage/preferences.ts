@@ -12,8 +12,14 @@ export type PreferencesOptions = {
   cachePruneInterval?: number
 }
 
+function clonePreferenceValue<T>(value: T): T {
+  return value !== null && typeof value === 'object' ? structuredClone(value) : value
+}
+
 export class Preferences {
   private cachedSettings: Settings | null = null
+  private valueCache = new Map<string, { present: boolean; value: unknown }>()
+  private cacheVersion = -1
   private cacheWrites = 0
   private readonly maxCacheEntries: number
   private readonly cachePruneInterval: number
@@ -31,7 +37,17 @@ export class Preferences {
     this.db.connection.exec('CREATE INDEX IF NOT EXISTS idx_cache_updated_at ON cache(updated_at)')
   }
 
+  private syncCacheVersion(): void {
+    const version = this.db.dataVersion()
+    if (this.cacheVersion !== version) {
+      this.cacheVersion = version
+      this.cachedSettings = null
+      this.valueCache.clear()
+    }
+  }
+
   settings(): Settings {
+    this.syncCacheVersion()
     if (this.cachedSettings) return this.cachedSettings
     const saved = this.value<Partial<Settings>>('preferences', {})
     this.cachedSettings = {
@@ -51,9 +67,20 @@ export class Preferences {
   }
 
   value<T>(key: string, fallback: T): T {
+    this.syncCacheVersion()
+    const cached = this.valueCache.get(key)
+    if (cached) {
+      return cached.present ? clonePreferenceValue(cached.value as T) : fallback
+    }
     const row = this.db.prepare('SELECT value FROM settings WHERE key=?').get(key) as
       { value: string } | undefined
-    return row ? (JSON.parse(row.value) as T) : fallback
+    if (!row) {
+      this.valueCache.set(key, { present: false, value: undefined })
+      return fallback
+    }
+    const parsed = JSON.parse(row.value) as T
+    this.valueCache.set(key, { present: true, value: clonePreferenceValue(parsed) })
+    return parsed
   }
 
   setValue(key: string, value: unknown): void {
@@ -62,6 +89,7 @@ export class Preferences {
         'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
       )
       .run(key, JSON.stringify(value))
+    this.valueCache.delete(key)
     if (key === 'preferences') this.cachedSettings = null
   }
 

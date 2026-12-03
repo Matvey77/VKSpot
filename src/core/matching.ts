@@ -248,6 +248,44 @@ export function prepareRowContext(
   }
 }
 
+type CachedRowContext = {
+  working: Working
+  artist: string
+  title: string
+  version: string
+  ctx: RowContext
+}
+const rowContextCache = new WeakMap<TrackRow, Map<number, CachedRowContext>>()
+
+function getRowContext(row: TrackRow, rules: MatchingRules = defaultMatchingRules): RowContext {
+  const { working } = row
+  const mask = matchingRulesMask(rules)
+  let byMask = rowContextCache.get(row)
+  const cached = byMask?.get(mask)
+  if (
+    cached &&
+    cached.working === working &&
+    cached.artist === working.artist &&
+    cached.title === working.title &&
+    cached.version === working.version
+  ) {
+    return cached.ctx
+  }
+  const ctx = prepareRowContext(row, rules)
+  if (!byMask) {
+    byMask = new Map()
+    rowContextCache.set(row, byMask)
+  }
+  byMask.set(mask, {
+    working,
+    artist: working.artist,
+    title: working.title,
+    version: working.version,
+    ctx,
+  })
+  return ctx
+}
+
 function candidateEvidenceWithContext(
   ctx: RowContext,
   row: TrackRow,
@@ -389,14 +427,6 @@ function candidateEvidenceWithContext(
   }
 }
 
-export function candidateEvidence(
-  row: TrackRow,
-  candidate: SpotifyTrack,
-  rules: MatchingRules = defaultMatchingRules,
-) {
-  return candidateEvidenceWithContext(prepareRowContext(row, rules), row, candidate, rules, false)
-}
-
 function hasVersionConflictWithContext(
   ctx: RowContext,
   candidate: SpotifyTrack,
@@ -449,7 +479,7 @@ export function hasVersionConflict(
   rules: MatchingRules = defaultMatchingRules,
 ): boolean {
   if (!rules.identicalVersions) return false
-  return hasVersionConflictWithContext(prepareRowContext(row, rules), candidate, rules).conflict
+  return hasVersionConflictWithContext(getRowContext(row, rules), candidate, rules).conflict
 }
 
 export type CandidateAssessment = {
@@ -515,7 +545,7 @@ export function assessCandidates(
   rules: MatchingRules = defaultMatchingRules,
 ): CandidateAssessment[] {
   if (!row.working.candidates.length) return []
-  return assessCandidatesWithContext(prepareRowContext(row, rules), row, rules)
+  return assessCandidatesWithContext(getRowContext(row, rules), row, rules)
 }
 
 export function diagnoseReviewRow(
@@ -523,7 +553,7 @@ export function diagnoseReviewRow(
   rules: MatchingRules = defaultMatchingRules,
 ): ReviewDiagnosis | null {
   if (searchResultGroup(row, rules) !== 'review') return null
-  const ctx = prepareRowContext(row, rules)
+  const ctx = getRowContext(row, rules)
   const assessments = assessCandidatesWithContext(ctx, row, rules)
 
   const durationMatches = assessments.filter(
@@ -635,7 +665,7 @@ function computeMetadataMatch(row: TrackRow, rules: MatchingRules): SpotifyTrack
         (!liveAlbum.test(closest.album) || liveAlbum.test(candidate.album))
       )
         continue
-      rowCtx ??= prepareRowContext(row, rules)
+      rowCtx ??= getRowContext(row, rules)
       const versionCheck = hasVersionConflictWithContext(rowCtx, candidate, rules)
       if (versionCheck.conflict) continue
       const evidence = candidateEvidenceWithContext(
@@ -654,7 +684,7 @@ function computeMetadataMatch(row: TrackRow, rules: MatchingRules): SpotifyTrack
     return closest
   }
 
-  const rowCtx = prepareRowContext(row, rules)
+  const rowCtx = getRowContext(row, rules)
   const matches: SpotifyTrack[] = []
   for (const candidate of candidates) {
     const versionCheck = hasVersionConflictWithContext(rowCtx, candidate, rules)

@@ -1,5 +1,5 @@
 import { ArrowRight, LoaderCircle, X } from 'lucide-react'
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
 import IconButton from '../components/ui/IconButton'
 import { AppSidebar } from './AppSidebar'
 import { findPausedBrowserJobId } from './browser-job'
@@ -10,6 +10,13 @@ import { WorkspaceRoutes } from './WorkspaceRoutes'
 export default function App() {
   const controller = useWorkspaceController()
   const {
+    view,
+    setView,
+    goHome,
+    openCollection,
+    openCollectionsOverview,
+    openedCollectionId,
+    inspectorOverlayOpen,
     spotifyPanel,
     dismissedHelp,
     setDismissedHelp,
@@ -17,8 +24,14 @@ export default function App() {
     setNotice,
     busy,
     data,
+    importFile,
     openSpotifyPanel,
+    openVK,
   } = controller
+
+  const handleImportFile = useCallback(() => {
+    void importFile()
+  }, [importFile])
 
   useEffect(() => {
     if (!notice || notice.error) return
@@ -31,7 +44,20 @@ export default function App() {
 
   return (
     <div className="app">
-      <AppSidebar controller={controller} />
+      <AppSidebar
+        view={view}
+        openedCollectionId={openedCollectionId}
+        inert={!!spotifyPanel || inspectorOverlayOpen}
+        busy={!!busy}
+        data={data}
+        onGoHome={goHome}
+        onOpenCollectionsOverview={openCollectionsOverview}
+        onOpenCollection={openCollection}
+        onSetView={setView}
+        onImportFile={handleImportFile}
+        onOpenSpotifyPanel={openSpotifyPanel}
+        onOpenVK={openVK}
+      />
       <main className="workspace" inert={!!spotifyPanel}>
         {notice && (
           <div

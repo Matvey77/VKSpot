@@ -57,11 +57,16 @@ app
     const startupSettings = store.settings()
     const spotifyProxy = proxySchema.safeParse(startupSettings.spotifyProxy)
     const vkProxy = proxySchema.safeParse(startupSettings.vkProxy)
-    await configureSpotifyNetwork(spotifyProxy.success ? spotifyProxy.data : '')
-    await configureVKNetwork(
-      startupSettings.useProxyForVK && vkProxy.success,
-      vkProxy.success ? vkProxy.data : '',
-    )
+    await Promise.all([
+      configureSpotifyNetwork(spotifyProxy.success ? spotifyProxy.data : '', {
+        closeConnections: false,
+      }),
+      configureVKNetwork(
+        startupSettings.useProxyForVK && vkProxy.success,
+        vkProxy.success ? vkProxy.data : '',
+        { closeConnections: false },
+      ),
+    ])
 
     session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) =>
       callback(false),

@@ -12,8 +12,13 @@ export function useAppState(api: Bridge, onError: (message: string) => void) {
   error.current = onError
   const inFlight = useRef<Promise<void> | null>(null)
   const pending = useRef(false)
+  const changeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const refresh = useCallback((): Promise<void> => {
+    if (changeTimerRef.current !== undefined) {
+      clearTimeout(changeTimerRef.current)
+      changeTimerRef.current = undefined
+    }
     pending.current = true
     if (inFlight.current) return inFlight.current
     const request = async () => {
@@ -45,18 +50,20 @@ export function useAppState(api: Bridge, onError: (message: string) => void) {
   }, [api, replica])
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined
     void refresh()
     const unsubscribe = api.onChange(() => {
-      if (timer) return
-      timer = setTimeout(() => {
-        timer = undefined
+      if (changeTimerRef.current !== undefined) return
+      changeTimerRef.current = setTimeout(() => {
+        changeTimerRef.current = undefined
         void refresh()
       }, 24)
     })
     return () => {
       unsubscribe()
-      clearTimeout(timer)
+      if (changeTimerRef.current !== undefined) {
+        clearTimeout(changeTimerRef.current)
+        changeTimerRef.current = undefined
+      }
     }
   }, [api, refresh])
 

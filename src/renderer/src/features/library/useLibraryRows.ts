@@ -1,4 +1,4 @@
-import { useDeferredValue, useMemo } from 'react'
+import { useCallback, useDeferredValue, useMemo } from 'react'
 import type { Collection, MatchingRules, TrackRow } from '../../../../shared/types'
 import {
   analyzeRow,
@@ -8,6 +8,7 @@ import {
   type LibrarySort,
 } from '../../../../core/library'
 import type { ReviewReason, SearchResultGroup } from '../../../../core/matching'
+import { getRowPositions } from '../../state/replica'
 
 export function useLibraryRows(
   collection: Collection | undefined,
@@ -21,41 +22,54 @@ export function useLibraryRows(
 ) {
   const deferredQuery = useDeferredValue(query)
   const summary = useMemo(() => summarizeCollection(collection, rules), [collection, rules])
-  const rowById = useMemo(() => {
+  const replicaPositions = getRowPositions(collection?.rows)
+  const fallbackRowById = useMemo(() => {
+    if (replicaPositions) return null
     const map = new Map<string, TrackRow>()
     for (const row of collection?.rows ?? []) map.set(row.id, row)
     return map
-  }, [collection?.rows])
+  }, [collection?.rows, replicaPositions])
+
+  const getRowById = useCallback(
+    (id: string): TrackRow | undefined => {
+      if (!collection || !id) return undefined
+      if (replicaPositions) {
+        const index = replicaPositions.get(id)
+        return index === undefined ? undefined : collection.rows[index]
+      }
+      return fallbackRowById?.get(id)
+    },
+    [collection, fallbackRowById, replicaPositions],
+  )
 
   const filtered = useMemo(
     () =>
       filterLibraryRows(collection, rules, deferredQuery, filter, resultFilter, reviewReason, sort),
     [collection, rules, deferredQuery, filter, resultFilter, reviewReason, sort],
   )
-  const visibleIds = useMemo(() => new Set(filtered.rows.map((row) => row.id)), [filtered.rows])
 
   const selectedMatches = useMemo(() => {
-    if (!selected.size || !rowById.size) return 0
+    if (!selected.size || !collection?.rows.length) return 0
     let count = 0
-    if (selected.size < rowById.size) {
+    if (selected.size < collection.rows.length) {
       for (const id of selected) {
-        const row = rowById.get(id)
+        const row = getRowById(id)
         if (row && analyzeRow(row, rules).group === 'exact') count++
       }
     } else {
-      for (const row of collection?.rows ?? []) {
+      for (const row of collection.rows) {
         if (selected.has(row.id) && analyzeRow(row, rules).group === 'exact') count++
       }
     }
     return count
-  }, [collection?.rows, rowById, rules, selected])
+  }, [collection, getRowById, rules, selected])
 
   const hiddenSelected = useMemo(() => {
     if (!selected.size) return 0
     if (selected.size <= filtered.rows.length) {
       let hidden = 0
       for (const id of selected) {
-        if (!visibleIds.has(id)) hidden++
+        if (!filtered.visibleIndexById.has(id)) hidden++
       }
       return hidden
     }
@@ -64,7 +78,7 @@ export function useLibraryRows(
       if (selected.has(row.id)) visibleSelected++
     }
     return selected.size - visibleSelected
-  }, [selected, filtered.rows, visibleIds])
+  }, [selected, filtered.rows, filtered.visibleIndexById])
 
-  return { ...filtered, visibleIds, rowById, selectedMatches, hiddenSelected, summary }
+  return { ...filtered, deferredQuery, getRowById, selectedMatches, hiddenSelected, summary }
 }

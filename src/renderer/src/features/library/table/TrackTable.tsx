@@ -10,6 +10,7 @@ import { tableColumns, useColumnSizing } from './useColumnSizing'
 type TableProps = {
   rows: TrackRow[]
   visibleIds?: Set<string>
+  visibleIndexById?: ReadonlyMap<string, number>
   selected: Set<string>
   focusedId: string
   resetKey: string
@@ -173,6 +174,7 @@ const VisibleRow = memo(function VisibleRow({
 export const TrackTable = memo(function TrackTable({
   rows,
   visibleIds,
+  visibleIndexById,
   selected,
   onSelect,
   focusedId,
@@ -191,11 +193,16 @@ export const TrackTable = memo(function TrackTable({
   const selectionAnchor = useRef<{ id: string; resetKey: string } | null>(null)
   const columns = useColumnSizing()
 
-  const fallbackVisibleIds = useMemo(
-    () => (visibleIds ? null : new Set(rows.map((row) => row.id))),
-    [visibleIds, rows],
-  )
-  const effectiveVisibleIds = visibleIds ?? fallbackVisibleIds!
+  const fallbackIndexById = useMemo(() => {
+    if (visibleIndexById) return null
+    const map = new Map<string, number>()
+    for (let i = 0; i < rows.length; i++) map.set(rows[i].id, i)
+    return map
+  }, [visibleIndexById, rows])
+  const effectiveIndexById = visibleIndexById ?? fallbackIndexById!
+  const effectiveVisibleIds = visibleIds ?? effectiveIndexById
+  const indexByIdRef = useRef(effectiveIndexById)
+  indexByIdRef.current = effectiveIndexById
 
   const setRowRef = useCallback((id: string, node: HTMLDivElement | null) => {
     if (node) rowElements.current.set(id, node)
@@ -204,13 +211,14 @@ export const TrackTable = memo(function TrackTable({
 
   const selectRow = useCallback((id: string, checked: boolean, range: boolean) => {
     const current = selection.current
-    const targetIndex = current.rows.findIndex((row) => row.id === id)
+    const indexById = indexByIdRef.current
+    const targetIndex = indexById.get(id) ?? -1
     if (targetIndex < 0) return
     const anchorId =
       selectionAnchor.current?.resetKey === current.resetKey
         ? selectionAnchor.current.id
         : current.focusedId
-    const anchorIndex = range ? current.rows.findIndex((row) => row.id === anchorId) : -1
+    const anchorIndex = range && anchorId ? (indexById.get(anchorId) ?? -1) : -1
     const affectedRows =
       anchorIndex < 0
         ? [current.rows[targetIndex]]
@@ -265,11 +273,9 @@ export const TrackTable = memo(function TrackTable({
     virtual.scrollToOffset(0)
   }, [resetKey, virtual])
 
-  const rowsRef = useRef(rows)
-  rowsRef.current = rows
   useEffect(() => {
     if (!focusedId) return
-    const index = rowsRef.current.findIndex((row) => row.id === focusedId)
+    const index = indexByIdRef.current.get(focusedId) ?? -1
     if (index < 0) return
     virtual.scrollToIndex(index, { align: 'auto' })
   }, [focusedId, virtual])
@@ -290,7 +296,7 @@ export const TrackTable = memo(function TrackTable({
       }
       let targetIndex = -1
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        const currentIndex = current.rows.findIndex((item) => item.id === row.id)
+        const currentIndex = indexByIdRef.current.get(row.id) ?? -1
         if (currentIndex < 0) return
         targetIndex =
           event.key === 'ArrowDown'

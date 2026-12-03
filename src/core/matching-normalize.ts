@@ -231,11 +231,16 @@ export const normalizeForTranslit = (
 export const relaxPunctuation = (s: string): string =>
   s.replace(RELAX_PUNCT_RE, ' ').replace(WHITESPACE_RE, ' ').trim()
 
+const FEATURE_HINT_RE = /(?:feat|\bft\b|\bwith\b|prod|beat)/i
+
 export function extractFeatures(title: string): {
   baseTitle: string
   featured: string[]
   producers: string[]
 } {
+  if (!FEATURE_HINT_RE.test(title)) {
+    return { baseTitle: title.trim(), featured: [], producers: [] }
+  }
   const featured: string[] = []
   const producers: string[] = []
   let base = title
@@ -269,6 +274,13 @@ export function splitArtistsList(
   value: string[],
   rules: MatchingRules = defaultMatchingRules,
 ): string[] {
+  if (value.length === 1) {
+    const item = value[0]
+    if (!SPLIT_ARTISTS_LIST_RE.test(item)) {
+      const single = normalized(item, rules)
+      return single ? [single] : []
+    }
+  }
   return [
     ...new Set(
       value
@@ -327,21 +339,25 @@ export function canonicalVersionToken(raw: string): string {
   return raw
 }
 
+const EMPTY_VERSION_TOKENS = new Set<string>()
+
 export function extractVersionTokens(
   text: string,
   rules: MatchingRules = defaultMatchingRules,
   precomputedLatinNorm?: string,
 ): Set<string> {
-  const tokens = new Set<string>()
+  let tokens: Set<string> | undefined
   const latinNorm = precomputedLatinNorm ?? normalized(text, rules)
   for (const match of latinNorm.matchAll(LATIN_VERSION_RE)) {
+    tokens ??= new Set<string>()
     tokens.add(canonicalVersionToken(match[1]))
   }
   if (hasNonAscii(text) && CYRILLIC_BLOCK_RE.test(text)) {
     const cyrillicNorm = rules.homoglyphs ? normalizeWithoutHomoglyphs(text, rules) : latinNorm
     for (const match of cyrillicNorm.matchAll(CYRILLIC_VERSION_RE)) {
+      tokens ??= new Set<string>()
       tokens.add(canonicalVersionToken(match[1]))
     }
   }
-  return tokens
+  return tokens ?? EMPTY_VERSION_TOKENS
 }

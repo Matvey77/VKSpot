@@ -10,6 +10,14 @@ const validatedCollections = new WeakMap<
   { sourceHash: string; rowCount: number; rows: TrackRow[] }
 >()
 
+export function markTracksValidated(tracks: RawTrack[]): void {
+  validatedTracks.set(tracks, tracks.length)
+}
+
+export function hasValidatedTracks(tracks: RawTrack[]): boolean {
+  return validatedTracks.get(tracks) === tracks.length
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

@@ -473,7 +473,9 @@
   background: var(--line);
   opacity: 0.6;
   border-radius: 1px;
-  transition: all 0.15s ease;
+  transition:
+    opacity 0.15s ease,
+    background-color 0.15s ease;
 }
 .table-column-resizer:hover::after,
 .table-column-resizer.isResizing::after {
@@ -516,6 +518,7 @@
   border-bottom: 1px solid var(--line);
   cursor: pointer;
   font-size: 13px;
+  contain: layout style paint;
 }
 .table-row:hover {
   background: var(--hover);

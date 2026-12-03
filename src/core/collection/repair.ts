@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { rawTrackSchema } from '../../shared/model'
 import type { Collection, ImportPreview, RawTrack, TrackRow } from '../../shared/types'
+import { hasValidatedTracks } from './import'
 
 const titleKey = (track: RawTrack) =>
   `${track.artist.trim().toLocaleLowerCase()}\u0000${track.title.trim().toLocaleLowerCase()}`
@@ -58,7 +59,9 @@ export function mergeRepairedCollection(
       range.from > existing.rows.length + 1)
   )
     throw new Error('Диапазон синхронизации находится за пределами коллекции.')
-  const sources = preview.tracks.map((raw) => rawTrackSchema.parse(raw))
+  const sources = hasValidatedTracks(preview.tracks)
+    ? preview.tracks
+    : preview.tracks.map((raw) => rawTrackSchema.parse(raw))
   if (range && sources.length > range.to - range.from + 1)
     throw new Error('Количество записей превышает выбранный диапазон синхронизации.')
   const from = range ? range.from - 1 : 0

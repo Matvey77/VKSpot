@@ -155,7 +155,9 @@ export async function linkFileDialog(
 ): Promise<void> {
   const collectionId = uuid.parse(id)
   const entryId = uuid.parse(rowId)
-  if (!store.get(collectionId).rows.some((r) => r.id === entryId)) {
+  try {
+    store.row(collectionId, entryId)
+  } catch {
     throw new Error('Запись не найдена.')
   }
   const result = await dialog.showOpenDialog(main, {
@@ -171,14 +173,20 @@ export async function linkFileDialog(
   if (!localExtensions.has(extname(path).toLowerCase())) {
     throw new Error('Выбери аудиофайл поддерживаемого формата.')
   }
-  const { parseFile } = await import('music-metadata')
-  const metadata = await parseFile(path, { skipCovers: true })
-  const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  const parseAudioMetadata = async () => {
+    const { parseFile } = await import('music-metadata')
+    return parseFile(path, { skipCovers: true })
+  }
+  const computeSha256 = async () => {
+    const hash = createHash('sha256')
+    for await (const chunk of createReadStream(path)) hash.update(chunk)
+    return hash.digest('hex')
+  }
+  const [metadata, sha256] = await Promise.all([parseAudioMetadata(), computeSha256()])
   store.patch(collectionId, [entryId], {
     local: {
       path,
-      sha256: hash.digest('hex'),
+      sha256,
       artist: metadata.common.artist ?? '',
       title: metadata.common.title ?? '',
       duration: metadata.format.duration ?? null,
@@ -217,8 +225,8 @@ export async function prepareLocalDialog(
   if (choice.canceled) return null
   const folder = join(choice.filePaths[0], `VKSpot-${collection.id.slice(0, 8)}`)
   await fs.mkdir(folder, { recursive: true })
-  const manifest = []
-  for (const item of local) {
+  const manifest = new Array<(typeof local)[number] & { preparedPath: string }>(local.length)
+  const prepareItem = async (item: (typeof local)[number]) => {
     const file = item.local!
     const extension = extname(file.path).toLowerCase()
     if (!localExtensions.has(extension)) {
@@ -259,8 +267,19 @@ export async function prepareLocalDialog(
         })
       }
     }
-    manifest.push({ ...item, preparedPath: target })
+    return { ...item, preparedPath: target }
   }
+  const concurrency = Math.min(4, local.length)
+  let nextIndex = 0
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      for (;;) {
+        const index = nextIndex++
+        if (index >= local.length) return
+        manifest[index] = await prepareItem(local[index])
+      }
+    }),
+  )
   await writeFileAtomically(
     join(folder, 'transfer-plan.json'),
     JSON.stringify(

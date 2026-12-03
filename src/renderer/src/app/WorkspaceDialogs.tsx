@@ -1,9 +1,12 @@
-import { useCallback } from 'react'
-import ImportDialog from '../features/collections/ImportDialog'
-import { RepairDialog } from '../features/collections/RepairDialog'
-import SpotifyPanel from '../features/connections/SpotifyPanel'
-import TransferDialog from '../features/transfer/TransferDialog'
+import { lazy, Suspense, useCallback } from 'react'
 import type { WorkspaceController } from './useWorkspaceController'
+
+const ImportDialog = lazy(() => import('../features/collections/ImportDialog'))
+const RepairDialog = lazy(() =>
+  import('../features/collections/RepairDialog').then((m) => ({ default: m.RepairDialog })),
+)
+const SpotifyPanel = lazy(() => import('../features/connections/SpotifyPanel'))
+const TransferDialog = lazy(() => import('../features/transfer/TransferDialog'))
 
 export function WorkspaceDialogs({ controller }: { controller: WorkspaceController }) {
   const {
@@ -50,7 +53,7 @@ export function WorkspaceDialogs({ controller }: { controller: WorkspaceControll
   }, [continueSearch, data?.jobs, spotifyPanel?.jobId])
 
   return (
-    <>
+    <Suspense fallback={null}>
       {spotifyPanel && (
         <SpotifyPanel
           browserState={data?.spotifyBrowser}
@@ -58,32 +61,38 @@ export function WorkspaceDialogs({ controller }: { controller: WorkspaceControll
           onResume={hasPausedPanelJob ? resumePanelJob : undefined}
         />
       )}
-      <ImportDialog
-        preview={preview}
-        busy={busy}
-        onClose={closeImport}
-        onSave={(item, searchAfterImport) => void saveImport(item, searchAfterImport)}
-      />
-      <RepairDialog
-        collection={repairTarget}
-        preview={repairPreview}
-        busy={busy}
-        vkStatus={data?.vk}
-        vkProgress={vkProgress}
-        onClose={closeRepair}
-        onSelectFile={() => void selectRepairFile()}
-        onOpenVK={openVK}
-        onExtractVK={(options) => void extractVKForRepair(options)}
-        onCancelVKExtraction={cancelVKExtraction}
-        onConfirmRepair={(collId, previewItem) => void confirmRepair(collId, previewItem)}
-      />
-      <TransferDialog
-        open={confirmTransfer}
-        onOpenChange={setConfirmTransfer}
-        counts={counts}
-        busy={busy}
-        onConfirm={() => void startTransfer()}
-      />
-    </>
+      {preview && (
+        <ImportDialog
+          preview={preview}
+          busy={busy}
+          onClose={closeImport}
+          onSave={(item, searchAfterImport) => void saveImport(item, searchAfterImport)}
+        />
+      )}
+      {repairTarget && (
+        <RepairDialog
+          collection={repairTarget}
+          preview={repairPreview}
+          busy={busy}
+          vkStatus={data?.vk}
+          vkProgress={vkProgress}
+          onClose={closeRepair}
+          onSelectFile={() => void selectRepairFile()}
+          onOpenVK={openVK}
+          onExtractVK={(options) => void extractVKForRepair(options)}
+          onCancelVKExtraction={cancelVKExtraction}
+          onConfirmRepair={(collId, previewItem) => void confirmRepair(collId, previewItem)}
+        />
+      )}
+      {confirmTransfer && (
+        <TransferDialog
+          open={confirmTransfer}
+          onOpenChange={setConfirmTransfer}
+          counts={counts}
+          busy={busy}
+          onConfirm={() => void startTransfer()}
+        />
+      )}
+    </Suspense>
   )
 }

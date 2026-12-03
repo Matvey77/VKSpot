@@ -1,5 +1,13 @@
-import type { Collection } from '../../../shared/types'
+import type { Collection, TrackRow } from '../../../shared/types'
 import type { StateCursor, StateSync, ViewState } from '../../../shared/sync'
+
+const rowPositionsByArray = new WeakMap<readonly TrackRow[], ReadonlyMap<string, number>>()
+
+export function getRowPositions(
+  rows: readonly TrackRow[] | undefined,
+): ReadonlyMap<string, number> | undefined {
+  return rows ? rowPositionsByArray.get(rows) : undefined
+}
 
 /** Small control objects are reconciled recursively; collection contents are never deep-compared. */
 function share<T>(previous: T, next: T): T {
@@ -39,10 +47,9 @@ export class StateReplica {
     for (const item of update.updates) {
       if (item.kind === 'replace') {
         this.collections.set(item.collection.id, item.collection)
-        this.positions.set(
-          item.collection.id,
-          new Map(item.collection.rows.map((row, index) => [row.id, index])),
-        )
+        const positions = new Map(item.collection.rows.map((row, index) => [row.id, index]))
+        this.positions.set(item.collection.id, positions)
+        rowPositionsByArray.set(item.collection.rows, positions)
       } else {
         const previous = this.collections.get(item.id)
         if (!previous) throw new Error('Снимок коллекции устарел. Требуется повторная загрузка.')
@@ -53,6 +60,7 @@ export class StateReplica {
           if (index === undefined) throw new Error('Неизвестная запись в обновлении коллекции.')
           rows[index] = row
         }
+        rowPositionsByArray.set(rows, positions)
         this.collections.set(item.id, { ...previous, ...item.metadata, rows })
       }
     }

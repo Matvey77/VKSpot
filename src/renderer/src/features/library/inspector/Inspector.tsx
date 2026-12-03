@@ -113,7 +113,10 @@ export function Inspector({
     [panelRef],
   )
 
-  useLayoutEffect(() => heading.current?.focus({ preventScroll: true }), [])
+  useLayoutEffect(() => heading.current?.focus({ preventScroll: true }), [row.id])
+
+  const activeRowIdRef = useRef(row.id)
+  activeRowIdRef.current = row.id
 
   const [startingSearch, setStartingSearch] = useState(false)
   const [searchId, setSearchId] = useState<string>()
@@ -122,12 +125,14 @@ export function Inspector({
     startingSearch || searchJob?.state === 'running' || searchJob?.state === 'pausing'
 
   const handleSearch = async () => {
+    const requestRowId = row.id
     setStartingSearch(true)
     setSearchId(undefined)
     try {
-      setSearchId(await onSearch())
+      const jobId = await onSearch()
+      if (activeRowIdRef.current === requestRowId) setSearchId(jobId)
     } finally {
-      setStartingSearch(false)
+      if (activeRowIdRef.current === requestRowId) setStartingSearch(false)
     }
   }
 
@@ -138,6 +143,8 @@ export function Inspector({
   const [manualOpen, setManualOpen] = useState(false)
 
   useEffect(() => {
+    setStartingSearch(false)
+    setSearchId(undefined)
     setPlayingSpotifyId(null)
     setManualPreview(false)
     setManualOpen(false)
@@ -322,7 +329,7 @@ export function Inspector({
         </p>
       )}
       <ManualSpotifyMatch
-        key={`${row.working.artist}:${row.working.title}`}
+        key={`${row.id}:${row.working.artist}:${row.working.title}`}
         open={manualOpen}
         onClose={() => setManualOpen(false)}
         row={row}

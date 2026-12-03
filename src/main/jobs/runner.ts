@@ -350,7 +350,19 @@ export class Jobs {
         while (job.cursor < expected.length && !this.interrupted.has(id)) {
           const batch = expected.slice(job.cursor, job.cursor + 100)
           await this.spotify.request(`/playlists/${job.playlistId}/items`, 'POST', { uris: batch })
-          job.cursor = reconcilePrefix(expected, await this.spotify.playlistItems(job.playlistId))
+          if (job.cursor === 0) {
+            job.cursor = reconcilePrefix(expected, await this.spotify.playlistItems(job.playlistId))
+          } else {
+            const tail = await this.spotify.playlistItems(job.playlistId, undefined, job.cursor)
+            if (tail.length === batch.length && batch.every((uri, index) => tail[index] === uri)) {
+              job.cursor += batch.length
+            } else {
+              job.cursor = reconcilePrefix(
+                expected,
+                await this.spotify.playlistItems(job.playlistId),
+              )
+            }
+          }
           job.message = `Сверено ${job.cursor} из ${job.total}.`
           this.save(job, true)
         }

@@ -59,6 +59,8 @@ function detailsEqual(cached: Details, rowIds: string[], plan?: PlanItem[]): boo
 export class JobRepository {
   private details = new Map<string, Details>()
   private persistedDetails = new Set<string>()
+  private cachedSummaries: JobSummary[] | null = null
+  private cachedSummariesVersion = -1
 
   constructor(private db: Database) {
     db.connection.exec(
@@ -81,6 +83,7 @@ export class JobRepository {
       }
       this.db.setUserVersion(1)
     })
+    this.cachedSummaries = null
   }
 
   private loadDetails(id: string): Details {
@@ -125,7 +128,11 @@ export class JobRepository {
   }
 
   summaries(): JobSummary[] {
-    return (
+    const dataVersion = this.db.dataVersion()
+    if (this.cachedSummaries && this.cachedSummariesVersion === dataVersion) {
+      return this.cachedSummaries.map((item) => ({ ...item }))
+    }
+    const list = (
       this.db.prepare('SELECT payload FROM jobs ORDER BY rowid DESC').all() as { payload: string }[]
     ).map((row) => {
       const { rowIds: _rowIds, plan, ...runtime } = JSON.parse(row.payload) as Runtime
@@ -134,6 +141,9 @@ export class JobRepository {
         localCount: runtime.localCount ?? countLocal(plan),
       }
     })
+    this.cachedSummaries = list
+    this.cachedSummariesVersion = dataVersion
+    return list.map((item) => ({ ...item }))
   }
 
   get(id: string): Job {
@@ -155,6 +165,7 @@ export class JobRepository {
     const { rowIds: _rowIds, plan, ...runtime } = job
     const localCount = plan ? countLocal(plan) : this.loadDetails(job.id).localCount
     this.writeRuntimePayload(runtime, localCount)
+    this.cachedSummaries = null
   }
 
   put(job: Job): void {
@@ -181,6 +192,7 @@ export class JobRepository {
         localCount,
       })
     }
+    this.cachedSummaries = null
   }
 
   prune(): void {
@@ -189,12 +201,14 @@ export class JobRepository {
     )
     for (const id of this.details.keys()) if (!ids.has(id)) this.details.delete(id)
     for (const id of this.persistedDetails) if (!ids.has(id)) this.persistedDetails.delete(id)
+    this.cachedSummaries = null
   }
 
   remove(id: string): void {
     this.db.prepare('DELETE FROM jobs WHERE id=?').run(id)
     this.details.delete(id)
     this.persistedDetails.delete(id)
+    this.cachedSummaries = null
   }
 
   removeFinished(): number {

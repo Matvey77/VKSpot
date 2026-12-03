@@ -270,34 +270,57 @@ export function filterLibraryRows(
   }
 
   if (sort === 'artist' && rows.length > 1) {
-    rows.sort((a, b) => {
-      const artistA = (a.working.artist || a.source.artist).trim()
-      const artistB = (b.working.artist || b.source.artist).trim()
-      const cmp = artistCollator.compare(artistA, artistB)
-      return cmp !== 0 ? cmp : a.position - b.position
-    })
-  } else if (sort === 'similarity' && rows.length > 1) {
-    rows.sort((a, b) => {
-      const itemA = analyzeRowWithKey(a, rules, key)
-      const itemB = analyzeRowWithKey(b, rules, key)
-      const rankA = similarityRank(itemA)
-      const rankB = similarityRank(itemB)
-      if (rankA !== rankB) return rankA - rankB
-      const diagA = itemA.reviewDiagnosis
-      const diagB = itemB.reviewDiagnosis
-      if (rankA === 1) {
-        const diffA = diagA?.durationDifference ?? Number.POSITIVE_INFINITY
-        const diffB = diagB?.durationDifference ?? Number.POSITIVE_INFINITY
-        if (diffA !== diffB) return diffA - diffB
+    const trimmedArtists = rows.map((row) => (row.working.artist || row.source.artist).trim())
+    const uniqueArtists = [...new Set(trimmedArtists)].sort(artistCollator.compare)
+    const artistRank = new Map<string, number>()
+    let currentRank = 0
+    for (let i = 0; i < uniqueArtists.length; i++) {
+      if (i > 0 && artistCollator.compare(uniqueArtists[i - 1], uniqueArtists[i]) !== 0) {
+        currentRank++
       }
-      const scoreA = diagA?.bestScore ?? 0
-      const scoreB = diagB?.bestScore ?? 0
-      if (scoreA !== scoreB) return scoreB - scoreA
-      return a.position - b.position
+      artistRank.set(uniqueArtists[i], currentRank)
+    }
+    const keyed = rows.map((row, index) => ({
+      row,
+      rank: artistRank.get(trimmedArtists[index])!,
+    }))
+    keyed.sort((a, b) => a.rank - b.rank || a.row.position - b.row.position)
+    for (let i = 0; i < keyed.length; i++) rows[i] = keyed[i].row
+  } else if (sort === 'similarity' && rows.length > 1) {
+    const keyed = rows.map((row) => {
+      const item = analyzeRowWithKey(row, rules, key)
+      const rank = similarityRank(item)
+      const diag = item.reviewDiagnosis
+      return {
+        row,
+        rank,
+        diff: rank === 1 ? (diag?.durationDifference ?? Number.POSITIVE_INFINITY) : 0,
+        score: diag?.bestScore ?? 0,
+      }
     })
+    keyed.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank
+      if (a.diff !== b.diff) return a.diff - b.diff
+      if (a.score !== b.score) return b.score - a.score
+      return a.row.position - b.row.position
+    })
+    for (let i = 0; i < keyed.length; i++) rows[i] = keyed[i].row
   }
 
-  return { baseCount, rows, matchingIds, resultCounts, destinationCounts, reviewReasonCounts }
+  const visibleIndexById = new Map<string, number>()
+  for (let i = 0; i < rows.length; i++) {
+    visibleIndexById.set(rows[i].id, i)
+  }
+
+  return {
+    baseCount,
+    rows,
+    visibleIndexById,
+    matchingIds,
+    resultCounts,
+    destinationCounts,
+    reviewReasonCounts,
+  }
 }
 
 export type CollectionSummary = {

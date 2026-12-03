@@ -11,6 +11,7 @@ import {
   reviewGroup,
   searchText,
 } from '../../src/core/matching'
+import { extractVersionTokens, splitArtistsList } from '../../src/core/matching-normalize'
 import { Store } from '../../src/main/storage'
 import { defaultMatchingRules } from '../../src/shared/defaults'
 import type { SpotifyTrack, TrackRow } from '../../src/shared/types'
@@ -777,5 +778,47 @@ describe('conservative metadata review', () => {
     expect(formatDurationDelta(-12)).toBe('−12с')
     expect(formatDurationDelta(7)).toBe('+7с')
     expect(formatDurationDelta(null)).toBeNull()
+  })
+
+  it('keeps normalization fast-paths exact and invalidates RowContext cache on in-place edits', () => {
+    expect(extractFeatures('  Plain Title  ')).toEqual({
+      baseTitle: 'Plain Title',
+      featured: [],
+      producers: [],
+    })
+    expect(extractFeatures('Track ft Guest')).toEqual({
+      baseTitle: 'Track',
+      featured: ['Guest'],
+      producers: [],
+    })
+    expect(extractFeatures('Track [with Guest] (prod. Producer)')).toEqual({
+      baseTitle: 'Track',
+      featured: ['Guest'],
+      producers: ['Producer'],
+    })
+
+    expect(splitArtistsList(['Single Artist'])).toEqual(['single artist'])
+    expect(splitArtistsList(['   '])).toEqual([])
+    expect(splitArtistsList(['Beta, Alpha & Alpha'])).toEqual(['alpha', 'beta'])
+
+    expect(extractVersionTokens('Ordinary Song')).toEqual(new Set())
+    expect(extractVersionTokens('Song (Remix)')).toEqual(new Set(['remix']))
+    expect(extractVersionTokens('Трек (Лайв)')).toEqual(new Set(['live']))
+
+    const entry = row()
+    entry.working.title = 'Self Aware (Remix)'
+    entry.working.version = 'Remix'
+    entry.working.searchedQuery = searchText(entry.working)
+    entry.working.candidates = [
+      { ...candidate, title: 'Self Aware', artists: ['Temper City'], duration: 181 },
+    ]
+    expect(metadataMatch(entry)).toBeNull()
+    expect(diagnoseReviewRow(entry)?.reason).toBe('version')
+
+    entry.working.title = 'Self Aware'
+    entry.working.version = ''
+    entry.working.searchedQuery = searchText(entry.working)
+    expect(metadataMatch(entry)?.uri).toBe(candidate.uri)
+    expect(diagnoseReviewRow(entry)).toBeNull()
   })
 })

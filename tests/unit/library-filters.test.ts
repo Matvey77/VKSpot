@@ -316,4 +316,64 @@ describe('independent library filters', () => {
     ).toBe(false)
     expect(patchLeavesFilter('unresolved', { destination: 'spotify' })).toBe(true)
   })
+
+  it('preserves position tie-breakers for case-equal artists and exposes accurate visibleIndexById', () => {
+    const collection = createCollection(
+      parseImport(
+        'artist - Track 1\nArtist - Track 2\nАртист 10 - Track 3\nАртист 2 - Track 4\nartist - Track 5',
+        '.txt',
+        'SortAndIndex',
+      ),
+    )
+    collection.rows[0].working.searchedQuery = searchText(collection.rows[0].working)
+    collection.rows[0].working.candidates = [
+      {
+        uri: 'spotify:track:' + 'a'.repeat(22),
+        title: 'Different',
+        artists: ['Other'],
+        duration: 200,
+        url: '',
+        album: '',
+      },
+    ]
+    collection.rows[4].working.searchedQuery = searchText(collection.rows[4].working)
+    collection.rows[4].working.candidates = [
+      {
+        uri: 'spotify:track:' + 'b'.repeat(22),
+        title: 'Track 5',
+        artists: ['artist'],
+        duration: 200,
+        url: '',
+        album: '',
+      },
+    ]
+
+    const byArtist = filterLibraryRows(
+      collection,
+      defaultMatchingRules,
+      '',
+      'all',
+      'all',
+      'all',
+      'artist',
+    )
+    expect(byArtist.rows.map((r) => r.position)).toEqual([4, 3, 1, 2, 5])
+    for (let i = 0; i < byArtist.rows.length; i++) {
+      expect(byArtist.visibleIndexById.get(byArtist.rows[i].id)).toBe(i)
+    }
+
+    const bySim = filterLibraryRows(
+      collection,
+      defaultMatchingRules,
+      '',
+      'all',
+      'all',
+      'all',
+      'similarity',
+    )
+    expect(bySim.rows.map((r) => r.position)).toEqual([5, 1, 2, 3, 4])
+    for (let i = 0; i < bySim.rows.length; i++) {
+      expect(bySim.visibleIndexById.get(bySim.rows[i].id)).toBe(i)
+    }
+  })
 })

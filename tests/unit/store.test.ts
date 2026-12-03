@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { Store } from '../../src/main/storage'
 import { Database } from '../../src/main/storage/database'
 import {
@@ -437,6 +438,92 @@ describe('transactional collection storage', () => {
       expect(() => store.confirmMetadataMatches(id, [r2.id])).toThrow('отдельной проверки')
     } finally {
       store.close()
+    }
+  })
+
+  it('preserves untouched working fields on partial patch and invalidates Preferences/JobRepository caches', () => {
+    const store = new Store(':memory:')
+    try {
+      const id = store.import(parseImport('Artist - Track', '.txt', 'CacheAndPatch'))
+      const rowId = store.get(id).rows[0].id
+      store.patch(id, [rowId], { version: 'Remix', note: 'Keep me' })
+      store.patch(id, [rowId], { note: undefined, excluded: true })
+      const updated = store.row(id, rowId)
+      expect(updated.working.version).toBe('Remix')
+      expect(updated.working.note).toBe('Keep me')
+      expect(updated.working.excluded).toBe(true)
+      expect(() =>
+        store.patch(id, [rowId], { unknownField: true } as unknown as Record<string, unknown>),
+      ).toThrow()
+
+      // Preferences value cache clones objects and invalidates on write
+      store.setValue('custom-obj', { count: 1 })
+      const firstRead = store.value<{ count: number } | null>('custom-obj', null)
+      expect(firstRead).toEqual({ count: 1 })
+      firstRead!.count = 999
+      expect(store.value<{ count: number } | null>('custom-obj', null)).toEqual({ count: 1 })
+      store.setValue('custom-obj', { count: 2 })
+      expect(store.value<{ count: number } | null>('custom-obj', null)).toEqual({ count: 2 })
+
+      // JobRepository summary cache invalidates across progress, archive, and collection deletion
+      const job = store.newJob(id, 'search', [rowId])
+      expect(store.jobSummaries()).toHaveLength(1)
+      job.cursor = 1
+      job.state = 'complete'
+      store.putJobProgress(job)
+      expect(store.jobSummaries()[0]).toMatchObject({ cursor: 1, state: 'complete' })
+      store.deleteCollection(id)
+      expect(store.jobSummaries()).toHaveLength(0)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('invalidates JobRepository and Preferences read caches after external DB writes', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'vkspot-store-'))
+    const dbPath = join(directory, 'collection.db')
+    const store = new Store(dbPath)
+    try {
+      const id = store.import(parseImport('Artist - Track', '.txt', 'ExternalWrite'))
+      const rowId = store.get(id).rows[0].id
+      const job = store.newJob(id, 'search', [rowId])
+      store.setValue('spotify-api-retryAt', 9_999_999)
+      store.setValue('preferences', { theme: 'light', playlistName: 'Before' })
+
+      // Populate caches before the external connection updates SQLite.
+      expect(store.jobSummaries()).toHaveLength(1)
+      expect(store.value('spotify-api-retryAt', 0)).toBe(9_999_999)
+      expect(store.settings()).toMatchObject({ theme: 'light', playlistName: 'Before' })
+
+      const external = new DatabaseSync(dbPath)
+      try {
+        const updatedRetryAt = 12_345
+        const storedJob = JSON.parse(
+          (
+            external.prepare('SELECT payload FROM jobs WHERE id=?').get(job.id) as {
+              payload: string
+            }
+          ).payload,
+        ) as Record<string, unknown>
+        external
+          .prepare('UPDATE jobs SET payload=? WHERE id=?')
+          .run(JSON.stringify({ ...storedJob, retryAt: updatedRetryAt }), job.id)
+        external
+          .prepare('UPDATE settings SET value=? WHERE key=?')
+          .run(JSON.stringify(updatedRetryAt), 'spotify-api-retryAt')
+        external
+          .prepare('UPDATE settings SET value=? WHERE key=?')
+          .run(JSON.stringify({ theme: 'dark', playlistName: 'After' }), 'preferences')
+      } finally {
+        external.close()
+      }
+
+      expect(store.jobSummaries()[0].retryAt).toBe(12_345)
+      expect(store.value('spotify-api-retryAt', 0)).toBe(12_345)
+      expect(store.settings()).toMatchObject({ theme: 'dark', playlistName: 'After' })
+    } finally {
+      store.close()
+      cleanupTempDir(directory)
     }
   })
 })

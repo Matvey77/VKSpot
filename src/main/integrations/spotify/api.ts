@@ -222,9 +222,9 @@ export class Spotify {
         album: t.album.name,
       }))
   }
-  async playlistItems(id: string, signal?: AbortSignal): Promise<string[]> {
+  async playlistItems(id: string, signal?: AbortSignal, startOffset = 0): Promise<string[]> {
     const items: string[] = []
-    let offset = 0
+    let offset = Math.max(0, startOffset)
     for (;;) {
       signal?.throwIfAborted()
       const data = await this.request<{

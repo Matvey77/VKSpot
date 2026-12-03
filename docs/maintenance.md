@@ -14,7 +14,7 @@ Windows-runner и macOS Apple Silicon runner перед E2E переключаю
 
 Правила версий, сборок и коммитов: [AGENTS.md](../AGENTS.md). Пакет сохраняет локали Chromium `ru` и `en-US`; другие локали интерфейса Chromium используют fallback, содержимое сайтов и Unicode-треки сохраняются.
 
-Библиотеки renderer входят в JS-сборку. В `dependencies` указывай пакеты, которые Electron загружает отдельно во время работы. Vite сохраняет лицензии библиотек renderer в `out/renderer/THIRD-PARTY-LICENSES.md`, который входит в ASAR.
+Библиотеки renderer и чистые JS-зависимости main входят в JS-сборку. В `dependencies` указывай только пакеты (например, нативные модули), которые Electron загружает отдельно во время работы. Vite сохраняет лицензии сторонних библиотек в `out/main/THIRD-PARTY-LICENSES.md` и `out/renderer/THIRD-PARTY-LICENSES.md`, которые входят в ASAR.
 
 Проверка готовой сборки в PowerShell:
 

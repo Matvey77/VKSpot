@@ -10,7 +10,7 @@ export class Database {
   constructor(path: string) {
     this.connection = new DatabaseSync(path)
     this.connection.exec(
-      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;',
+      'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;',
     )
     this.connection.exec(`
       CREATE TABLE IF NOT EXISTS collections(id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
@@ -27,6 +27,12 @@ export class Database {
   userVersion(): number {
     const row = this.prepare('PRAGMA user_version').get() as { user_version: number }
     return row.user_version
+  }
+
+  /** SQLite bumps data_version when another connection commits changes to the DB file. */
+  dataVersion(): number {
+    const row = this.prepare('PRAGMA data_version').get() as { data_version: number }
+    return row.data_version
   }
 
   setUserVersion(version: number): void {

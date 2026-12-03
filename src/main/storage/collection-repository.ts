@@ -6,6 +6,7 @@ import {
 } from '../../core/collection'
 import { metadataMatch, searchText } from '../../core/matching'
 import {
+  workingPatchSchema,
   workingSchema,
   type Collection,
   type ImportPreview,
@@ -148,7 +149,6 @@ export class CollectionRepository {
 
   import(preview: ImportPreview): string {
     const collection = createCollection(preview)
-    validateCollection(collection)
     if (this.db.prepare('SELECT id FROM collections WHERE id=?').get(collection.id))
       throw new Error('Этот архив уже есть в коллекциях. Повторное восстановление не требуется.')
     this.db.transaction(() => {
@@ -222,28 +222,28 @@ export class CollectionRepository {
         .prepare(
           `DELETE FROM history
            WHERE collection_id=?
-             AND changes LIKE '{"kind":"repair",%'
-             AND id NOT IN (
+             AND substr(changes, 1, 17) = '{"kind":"repair",'
+             AND id < COALESCE((
                SELECT id FROM history
-               WHERE collection_id=? AND changes LIKE '{"kind":"repair",%'
+               WHERE collection_id=? AND substr(changes, 1, 17) = '{"kind":"repair",'
                ORDER BY id DESC
-               LIMIT ?
-             )`,
+               LIMIT 1 OFFSET ?
+             ), -1)`,
         )
-        .run(collectionId, collectionId, MAX_REPAIR_HISTORY_PER_COLLECTION)
+        .run(collectionId, collectionId, MAX_REPAIR_HISTORY_PER_COLLECTION - 1)
     }
     this.db
       .prepare(
         `DELETE FROM history
          WHERE collection_id=?
-           AND id NOT IN (
+           AND id < COALESCE((
              SELECT id FROM history
              WHERE collection_id=?
              ORDER BY id DESC
-             LIMIT ?
-           )`,
+             LIMIT 1 OFFSET ?
+           ), -1)`,
       )
-      .run(collectionId, collectionId, MAX_HISTORY_PER_COLLECTION)
+      .run(collectionId, collectionId, MAX_HISTORY_PER_COLLECTION - 1)
   }
 
   repair(
@@ -323,12 +323,29 @@ export class CollectionRepository {
     )
   }
 
-  private applyWorkingPatch(before: Working, patch: Partial<Working>): Working {
-    const after = workingSchema.parse({ ...before, ...patch })
+  private mergeValidatedPatch(before: Working, patch: Partial<Working>): Working {
+    const after: Working = { ...before }
+    if (patch.artist !== undefined) after.artist = patch.artist
+    if (patch.title !== undefined) after.title = patch.title
+    if (patch.version !== undefined) after.version = patch.version
+    if (patch.excluded !== undefined) after.excluded = patch.excluded
+    if (patch.note !== undefined) after.note = patch.note
+    if (patch.spotify !== undefined) after.spotify = patch.spotify
+    if (patch.local !== undefined) after.local = patch.local
+    if (patch.destination !== undefined) after.destination = patch.destination
+    if (patch.candidates !== undefined) after.candidates = patch.candidates
+    if (patch.searchedQuery !== undefined) after.searchedQuery = patch.searchedQuery
+    if (patch.localPending !== undefined) after.localPending = patch.localPending
+    if (patch.reviewDeferred !== undefined) after.reviewDeferred = patch.reviewDeferred
+    return after
+  }
+
+  private applyWorkingPatch(before: Working, validatedPatch: Partial<Working>): Working {
+    const after = this.mergeValidatedPatch(before, validatedPatch)
     const metadataChanged = (['artist', 'title', 'version'] as const).some(
-      (key) => patch[key] !== undefined && patch[key] !== before[key],
+      (key) => validatedPatch[key] !== undefined && validatedPatch[key] !== before[key],
     )
-    if (metadataChanged && patch.spotify === undefined) {
+    if (metadataChanged && validatedPatch.spotify === undefined) {
       after.spotify = null
       after.candidates = []
       after.searchedQuery = null
@@ -346,11 +363,12 @@ export class CollectionRepository {
   }
 
   patch(collectionId: string, ids: string[], patch: Partial<Working>, history = true): void {
+    const validatedPatch = workingPatchSchema.parse(patch)
     const changes: WorkingChange[] = []
     // Validate the whole batch before changing either the database or its cache.
     for (const id of new Set(ids)) {
       const before = this.row(collectionId, id).working
-      changes.push({ id, before, after: this.applyWorkingPatch(before, patch) })
+      changes.push({ id, before, after: this.applyWorkingPatch(before, validatedPatch) })
     }
     this.commitWorking(collectionId, changes, history)
   }
@@ -359,9 +377,10 @@ export class CollectionRepository {
     if (!updates.length) return
     const byId = new Map<string, WorkingChange>()
     for (const item of updates) {
+      const validatedPatch = workingPatchSchema.parse(item.patch)
       const existing = byId.get(item.id)
       const before = existing ? existing.after : this.row(collectionId, item.id).working
-      const after = this.applyWorkingPatch(before, item.patch)
+      const after = this.applyWorkingPatch(before, validatedPatch)
       byId.set(item.id, {
         id: item.id,
         before: existing ? existing.before : before,

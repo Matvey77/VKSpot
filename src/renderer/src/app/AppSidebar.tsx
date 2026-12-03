@@ -1,35 +1,49 @@
+import { memo } from 'react'
 import { ArrowRight, History, House, Library, Link2, Music2, Settings2, Upload } from 'lucide-react'
 import { formatCount } from '../../../shared/ru'
+import type { ViewState } from '../../../shared/sync'
 import { ProjectIcon, SpotifyIcon, VKIcon } from '../components/brand/BrandIcons'
 import SidebarStatus from '../components/sidebar/SidebarStatus'
 import { findPausedBrowserJobId } from './browser-job'
-import type { WorkspaceController } from './useWorkspaceController'
+import type { View } from './useNavigationState'
 
-export function AppSidebar({ controller }: { controller: WorkspaceController }) {
-  const {
-    view,
-    setView,
-    goHome,
-    openCollection,
-    openCollectionsOverview,
-    spotifyPanel,
-    inspectorOverlayOpen,
-    openedCollectionId,
-    busy,
-    data,
-    importFile,
-    openSpotifyPanel,
-    openVK,
-  } = controller
+export interface AppSidebarProps {
+  view: View
+  openedCollectionId: string | null
+  inert: boolean
+  busy: boolean
+  data: ViewState | null
+  onGoHome: () => void
+  onOpenCollectionsOverview: () => void
+  onOpenCollection: (id: string) => void
+  onSetView: (view: View) => void
+  onImportFile: () => void
+  onOpenSpotifyPanel: (jobId?: string) => void
+  onOpenVK: () => void
+}
 
+export const AppSidebar = memo(function AppSidebar({
+  view,
+  openedCollectionId,
+  inert,
+  busy,
+  data,
+  onGoHome,
+  onOpenCollectionsOverview,
+  onOpenCollection,
+  onSetView,
+  onImportFile,
+  onOpenSpotifyPanel,
+  onOpenVK,
+}: AppSidebarProps) {
   const runningJobsCount = data?.jobs.filter((j) => j.state === 'running').length ?? 0
 
   return (
-    <aside className="sidebar" inert={!!spotifyPanel || inspectorOverlayOpen}>
+    <aside className="sidebar" inert={inert}>
       <button
         type="button"
         className="brand brand-link"
-        onClick={goHome}
+        onClick={onGoHome}
         aria-label="VKSpot — добро пожаловать"
       >
         <span className="brand-mark">
@@ -67,14 +81,14 @@ export function AppSidebar({ controller }: { controller: WorkspaceController }) 
             aria-current={view === item.id ? 'page' : undefined}
             onClick={() => {
               if (item.id === 'library') {
-                openCollectionsOverview()
+                onOpenCollectionsOverview()
                 return
               }
               if (item.id === 'welcome') {
-                goHome()
+                onGoHome()
                 return
               }
-              setView(item.id)
+              onSetView(item.id)
             }}
           >
             <item.icon size={18} aria-hidden="true" />
@@ -91,14 +105,14 @@ export function AppSidebar({ controller }: { controller: WorkspaceController }) 
           <button
             key={c.id}
             className={view === 'library' && c.id === openedCollectionId ? 'current' : ''}
-            onClick={() => openCollection(c.id)}
+            onClick={() => onOpenCollection(c.id)}
           >
             <Music2 size={15} aria-hidden="true" />
             <span>{c.name}</span>
             <small>{formatCount(c.rows.length)}</small>
           </button>
         ))}
-        <button className="add-collection" onClick={() => void importFile()} disabled={!!busy}>
+        <button className="add-collection" onClick={onImportFile} disabled={busy}>
           <Upload size={15} aria-hidden="true" />
           Импортировать список
         </button>
@@ -107,16 +121,16 @@ export function AppSidebar({ controller }: { controller: WorkspaceController }) 
         data={data}
         onSpotify={() => {
           if (data?.spotifyBrowser?.state === 'attention') {
-            openSpotifyPanel(findPausedBrowserJobId(data.jobs))
+            onOpenSpotifyPanel(findPausedBrowserJobId(data.jobs))
           } else if (data?.settings.searchProvider === 'browser' && !data.spotify.connected) {
-            openSpotifyPanel()
+            onOpenSpotifyPanel()
           } else {
-            setView('connections')
+            onSetView('connections')
           }
         }}
-        onVK={openVK}
-        onJobs={() => setView('jobs')}
+        onVK={onOpenVK}
+        onJobs={() => onSetView('jobs')}
       />
     </aside>
   )
-}
+})

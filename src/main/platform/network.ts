@@ -40,26 +40,36 @@ async function withProxyTestLock<T>(action: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function configureSpotifyNetwork(proxy: string): Promise<void> {
+export async function configureSpotifyNetwork(
+  proxy: string,
+  options?: { closeConnections?: boolean },
+): Promise<void> {
   const networks = [
     session.defaultSession,
     session.fromPartition('vkspot-spotify-api'),
     session.fromPartition('persist:vkspot-spotify-browser'),
   ]
-  for (const network of networks) {
-    await applyProxy(network, proxy, 'system')
-    await network.closeAllConnections()
-  }
+  const close = options?.closeConnections !== false
+  await Promise.all(
+    networks.map(async (network) => {
+      await applyProxy(network, proxy, 'system')
+      if (close) await network.closeAllConnections()
+    }),
+  )
 }
 
-export async function configureVKNetwork(useProxy: boolean, proxy: string): Promise<void> {
+export async function configureVKNetwork(
+  useProxy: boolean,
+  proxy: string,
+  options?: { closeConnections?: boolean },
+): Promise<void> {
   const vkSession = session.fromPartition('persist:vkspot-vk')
   if (!useProxy) {
     await vkSession.setProxy({ mode: 'direct' })
   } else {
     await applyProxy(vkSession, proxy, 'system')
   }
-  await vkSession.closeAllConnections()
+  if (options?.closeConnections !== false) await vkSession.closeAllConnections()
 }
 
 export async function testProxy(

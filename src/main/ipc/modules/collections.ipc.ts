@@ -8,6 +8,7 @@ import {
 } from '../../../shared/model'
 import type { StateSync } from '../../../shared/sync'
 import { exportCollectionDialog, linkFileDialog, previewImportDialog } from '../../platform/files'
+import { markTracksValidated } from '../../../core/collection'
 import type { IpcHandler, IpcServices } from '../register'
 
 const uuid = z.string().uuid()
@@ -63,6 +64,7 @@ export function registerCollectionsIpc(handler: IpcHandler, services: IpcService
 
   handler('importCollection', (preview) => {
     const parsed = previewSchema.parse(preview)
+    markTracksValidated(parsed.tracks)
     const id = store.import(parsed)
     changed()
     return id
@@ -94,7 +96,9 @@ export function registerCollectionsIpc(handler: IpcHandler, services: IpcService
       throw new Error(
         'Перед синхронизацией приостанови задание этой коллекции и дождись завершения текущего запроса.',
       )
-    const result = store.repairCollection(collectionId, previewSchema.parse(preview))
+    const parsed = previewSchema.parse(preview)
+    markTracksValidated(parsed.tracks)
+    const result = store.repairCollection(collectionId, parsed)
     changed()
     return result
   })

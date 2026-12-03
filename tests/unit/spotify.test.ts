@@ -340,4 +340,28 @@ describe('Spotify connection evidence', () => {
       })
     }
   })
+
+  it('starts playlistItems pagination from the requested startOffset', async () => {
+    const requestedUrls: string[] = []
+    const spotify = new Spotify(savedSession(), async (url) => {
+      requestedUrls.push(url)
+      if (url.includes('offset=100')) {
+        return Response.json({
+          items: [{ item: { uri: 'spotify:track:' + 'a'.repeat(22) } }],
+          next: 'https://api.spotify.com/v1/playlists/pl/items?offset=101',
+        })
+      }
+      return Response.json({
+        items: [{ item: { uri: 'spotify:track:' + 'b'.repeat(22) } }],
+        next: null,
+      })
+    })
+
+    const tail = await spotify.playlistItems('pl', undefined, 100)
+    expect(tail).toEqual(['spotify:track:' + 'a'.repeat(22), 'spotify:track:' + 'b'.repeat(22)])
+    expect(requestedUrls).toEqual([
+      'https://api.spotify.com/v1/playlists/pl/items?limit=100&offset=100',
+      'https://api.spotify.com/v1/playlists/pl/items?limit=100&offset=101',
+    ])
+  })
 })

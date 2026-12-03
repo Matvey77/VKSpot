@@ -1,11 +1,29 @@
-import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
+import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+
 export default defineConfig({
-  main: { plugins: [externalizeDepsPlugin()] },
-  preload: { plugins: [externalizeDepsPlugin()] },
+  main: {
+    build: {
+      externalizeDeps: false,
+      minify: 'esbuild',
+      target: 'node24',
+      license: { fileName: 'THIRD-PARTY-LICENSES.md' },
+    },
+  },
+  preload: {
+    build: {
+      externalizeDeps: false,
+      minify: 'esbuild',
+      target: 'node24',
+    },
+  },
   renderer: {
     plugins: [react()],
     server: { host: '127.0.0.1' },
-    build: { minify: 'esbuild', license: { fileName: 'THIRD-PARTY-LICENSES.md' } },
+    build: {
+      minify: 'esbuild',
+      target: 'chrome134',
+      license: { fileName: 'THIRD-PARTY-LICENSES.md' },
+    },
   },
 })

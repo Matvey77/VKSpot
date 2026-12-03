@@ -11,7 +11,7 @@ import {
   type LibrarySort,
 } from '../../../../core/library'
 import { formatCount, formatRecordsCount, formatRecordsGenitive } from '../../../../shared/ru'
-import { isRowDraftModified, type RowDraft } from '../../state/drafts'
+import { isRowDraftModified } from '../../state/drafts'
 import ExplainedButton from '../../components/ui/ExplainedButton'
 import IconButton from '../../components/ui/IconButton'
 import CompletenessNotice from '../collections/CompletenessNotice'
@@ -49,8 +49,6 @@ function saveAutoAdvance(value: boolean): void {
 
 export type Filter = LibraryFilter
 
-export type Draft = RowDraft
-
 export interface LibraryViewProps {
   collection: Collection | undefined
   collectionId: string
@@ -61,8 +59,6 @@ export interface LibraryViewProps {
   counts?: Record<Filter, number>
   focusId: string
   onFocusIdChange: (id: string) => void
-  drafts?: Record<string, Draft>
-  onDraftsChange?: React.Dispatch<React.SetStateAction<Record<string, Draft>>>
   query: string
   onQueryChange: (q: string) => void
   filter: Filter
@@ -140,8 +136,9 @@ export function LibraryView({
   const {
     baseCount,
     rows,
-    visibleIds,
-    rowById,
+    visibleIndexById,
+    deferredQuery,
+    getRowById,
     matchingIds,
     resultCounts,
     destinationCounts,
@@ -160,13 +157,10 @@ export function LibraryView({
     sort,
   )
 
-  const focused = useMemo(() => (focusId ? rowById.get(focusId) : undefined), [rowById, focusId])
+  const focused = useMemo(() => (focusId ? getRowById(focusId) : undefined), [getRowById, focusId])
   const effectiveCounts = counts ?? summary.destinations
   const searchCounts = { pending: summary.groups.pending, resolved: summary.groups.ready }
-  const focusedIndex = useMemo(
-    () => (focusId ? rows.findIndex((row) => row.id === focusId) : -1),
-    [rows, focusId],
-  )
+  const focusedIndex = focusId ? (visibleIndexById.get(focusId) ?? -1) : -1
   useEffect(() => {
     if (!focusId) lastFocusedIndexRef.current = -1
     else if (focusedIndex >= 0) lastFocusedIndexRef.current = focusedIndex
@@ -362,8 +356,8 @@ export function LibraryView({
   )
   const handleRepeatSearch = useCallback(() => void onSearch([...selected]), [onSearch, selected])
   const handleKeepVisibleOnly = useCallback(
-    () => onSelectedChange(new Set([...selected].filter((id) => visibleIds.has(id)))),
-    [onSelectedChange, selected, visibleIds],
+    () => onSelectedChange(new Set([...selected].filter((id) => visibleIndexById.has(id)))),
+    [onSelectedChange, selected, visibleIndexById],
   )
   const handleClearSelection = useCallback(() => onSelectedChange(new Set()), [onSelectedChange])
 
@@ -592,13 +586,13 @@ export function LibraryView({
               )}
               <TrackTable
                 rows={rows}
-                visibleIds={visibleIds}
+                visibleIndexById={visibleIndexById}
                 selected={selected}
                 onSelect={onSelectedChange}
                 focusedId={focusId}
                 onFocus={handleFocusRow}
                 onReview={handleFocusRow}
-                resetKey={`${collectionId}:${query}:${filter}:${resultFilter}:${reviewReason}:${sort}`}
+                resetKey={`${collectionId}:${deferredQuery}:${filter}:${resultFilter}:${reviewReason}:${sort}`}
                 matchingRules={data.settings.matchingRules}
               />
               <footer className="collection-footer">
@@ -640,7 +634,6 @@ export function LibraryView({
                   title="Потяни, чтобы изменить ширину панели"
                 />
                 <Inspector
-                  key={focused.id}
                   row={focused}
                   matchingRules={data.settings.matchingRules}
                   busy={!!busy}

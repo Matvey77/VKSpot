@@ -614,4 +614,84 @@ describe('migration recovery', () => {
       store.close()
     }
   })
+
+  it('verifies multi-batch transfers incrementally by startOffset and falls back to full reconcile on mismatch', async () => {
+    const store = new Store(':memory:')
+    try {
+      const lines = Array.from({ length: 250 }, (_, i) => `Artist ${i} - Track ${i}`)
+      const id = store.import(parseImport(lines.join('\n'), '.txt', 'MultiBatch'))
+      const rows = store.get(id).rows
+      const uris = rows.map((_, i) => `spotify:track:${String(i).padStart(22, '0')}`)
+      store.patchMany(
+        id,
+        rows.map((r, i) => ({
+          id: r.id,
+          patch: {
+            destination: 'spotify',
+            spotify: {
+              uri: uris[i],
+              title: `Track ${i}`,
+              artists: [`Artist ${i}`],
+              album: '',
+              url: '',
+              duration: 180,
+            },
+          },
+        })),
+      )
+
+      const playlist: string[] = []
+      const offsets: number[] = []
+      let injectMismatchOnce = false
+      const fake = {
+        connected: () => true,
+        playlistItems: async (_id: string, _signal?: AbortSignal, startOffset = 0) => {
+          offsets.push(startOffset)
+          if (injectMismatchOnce && startOffset === 100) {
+            injectMismatchOnce = false
+            return ['spotify:track:' + 'x'.repeat(22)]
+          }
+          return playlist.slice(startOffset)
+        },
+        request: async (path: string, method: string, body?: { uris?: string[] }) => {
+          if (path === '/me/playlists' && method === 'POST') return { id: 'pl-multi' }
+          if (method === 'POST' && body?.uris) {
+            playlist.push(...body.uris)
+            return {}
+          }
+          return {}
+        },
+      } as unknown as Spotify
+
+      const jobs = new Jobs(store, fake, () => {})
+      const job = store.newJob(
+        id,
+        'transfer',
+        rows.map((r) => r.id),
+      )
+      job.plan = makePlan(store.get(id))
+      store.putJob(job)
+      await jobs.run(job.id)
+      expect(store.job(job.id)).toMatchObject({ state: 'complete', cursor: 250 })
+      expect(playlist).toEqual(uris)
+      expect(offsets).toEqual([0, 0, 100, 200])
+
+      // Verify mismatch fallback to offset 0
+      playlist.length = 0
+      offsets.length = 0
+      injectMismatchOnce = true
+      const fallbackJob = store.newJob(
+        id,
+        'transfer',
+        rows.map((r) => r.id),
+      )
+      fallbackJob.plan = makePlan(store.get(id))
+      store.putJob(fallbackJob)
+      await jobs.run(fallbackJob.id)
+      expect(store.job(fallbackJob.id)).toMatchObject({ state: 'complete', cursor: 250 })
+      expect(offsets).toEqual([0, 0, 100, 0, 200])
+    } finally {
+      store.close()
+    }
+  })
 })
