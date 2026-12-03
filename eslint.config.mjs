@@ -4,7 +4,16 @@ import tseslint from 'typescript-eslint'
 const readonlyGlobals = (names) => Object.fromEntries(names.map((name) => [name, 'readonly']))
 
 export default tseslint.config(
-  { ignores: ['node_modules/**', 'out/**', 'release/**', '.local/**', '.impeccable/**'] },
+  {
+    ignores: [
+      'node_modules/**',
+      'out/**',
+      'release/**',
+      '.local/**',
+      '.impeccable/**',
+      'graphify-out/**',
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

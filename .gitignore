@@ -2,7 +2,6 @@ node_modules/
 out/
 release/
 .local/
-.dotnet/
 *.log
 *.db
 *.db-shm

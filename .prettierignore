@@ -8,3 +8,4 @@ resources/scripts/windows/*.ps1
 test-results
 playwright-report
 .impeccable
+graphify-out
