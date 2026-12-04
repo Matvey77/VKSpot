@@ -4,6 +4,7 @@ import {
   inspectVKPlaybackState,
   inspectVKLibraryPage,
   playVKLibraryTrack,
+  readVKSearchEvidence,
   resumeVKAudioPage,
   seekVKAudioPage,
   setVKAudioVolume,
@@ -17,13 +18,14 @@ const helpers = createVKAudioHelpers(setVKAudioVolume)
 const actions = {
   library: inspectVKLibraryPage,
   status: readVKPageSignals,
-  play: (track: VKPlayTrackRequest & { skipSearch?: boolean }) =>
+  play: (track: VKPlayTrackRequest & { skipSearch?: boolean; searchDeadline?: number }) =>
     playVKLibraryTrack(track, helpers),
   stop: stopVKAudioPage,
   resume: (track: VKPlayTrackRequest) => resumeVKAudioPage(track, helpers),
   inspect: (track: VKPlayTrackRequest) => inspectVKPlaybackState(track, helpers),
   progress: () =>
     (globalThis as { __VKSPOT_AUDIO__?: { message?: string } }).__VKSPOT_AUDIO__?.message,
+  observation: readVKSearchEvidence,
   volume: setVKAudioVolume,
   seek: (seconds: number) => seekVKAudioPage(seconds, helpers),
 }

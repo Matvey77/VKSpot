@@ -13,6 +13,7 @@ import { Spotify } from './integrations/spotify/api'
 import { SpotifyBrowser } from './integrations/spotify/browser'
 import { SpotifyPreviewService } from './integrations/spotify/preview'
 import { Store } from './storage'
+import { VKDiagnostics } from './integrations/vk/diagnostics'
 import { VKAudioPlayer } from './integrations/vk/audio'
 import { VKSessionManager } from './integrations/vk/session'
 
@@ -87,6 +88,7 @@ app
     spotifyPreview = new SpotifyPreviewService((url, init) =>
       session.fromPartition('vkspot-spotify-api').fetch(url, init),
     )
+    const vkDiagnostics = new VKDiagnostics(dataPath, app.getVersion())
     vkAudio = new VKAudioPlayer(
       () => main,
       () => vkSession.libraryURL(),
@@ -96,6 +98,8 @@ app
       (state) => {
         if (main && !main.isDestroyed()) main.webContents.send('vkspot:vk-audio-state', state)
       },
+      vkDiagnostics,
+      (state, libraryURL) => vkSession.reportPlaybackStatus(state, libraryURL),
     )
 
     vkSession = new VKSessionManager({
@@ -105,6 +109,7 @@ app
         if (!main.isDestroyed()) main.webContents.send('vkspot:vk-progress', progress)
       },
       resolveResource,
+      diagnostics: vkDiagnostics,
     })
 
     main = new BrowserWindow({
@@ -255,6 +260,7 @@ app
       spotifyPreview,
       vkAudio,
       vkSession,
+      vkDiagnostics,
       dataPath,
       changed,
       verifySpotifyProfile,

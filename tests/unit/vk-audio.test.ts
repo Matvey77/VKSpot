@@ -54,7 +54,8 @@ vi.mock('electron', () => ({
   },
 }))
 
-vi.mock('../../src/main/integrations/vk/page-client', () => ({
+vi.mock('../../src/main/integrations/vk/page-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/main/integrations/vk/page-client')>()),
   vkPagePreload: 'vk-page.js',
   requestVKPage: pageAction,
 }))
@@ -110,7 +111,7 @@ describe('VK audio personal-library navigation', () => {
     expect(pageAction).toHaveBeenCalledWith(
       mockWebContents,
       'play',
-      [{ ...track, volume: 80 }],
+      [{ ...track, volume: 80, searchDeadline: expect.any(Number) }],
       expect.any(AbortSignal),
     )
     expect(await player.pause()).toEqual({ playing: false })

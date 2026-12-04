@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { OpenVKReportsButton } from '../../components/ui/OpenVKReportsButton'
 import { ArrowRight, Download, FileAudio, FolderOpen, LoaderCircle } from 'lucide-react'
 import { formatCount, formatRecordsGenitive, pluralize } from '../../../../shared/ru'
 import type { Collection, Settings, VKExportProgress } from '../../../../shared/types'
@@ -54,6 +56,22 @@ export function ConnectionsView({
   onOpenSpotifyHelper,
   onInspectHelper,
 }: ConnectionsViewProps) {
+  const [checkingVK, setCheckingVK] = useState(false)
+  const [checkError, setCheckError] = useState<string | null>(null)
+
+  async function checkVK() {
+    setCheckingVK(true)
+    setCheckError(null)
+    try {
+      const result = await api.checkVKConnection()
+      if (!result.ok) setCheckError(result.error)
+    } catch {
+      setCheckError('Не удалось проверить подключение к VK.')
+    } finally {
+      setCheckingVK(false)
+    }
+  }
+
   return (
     <div className="content-page connections-page">
       <h1>Подключения</h1>
@@ -93,6 +111,30 @@ export function ConnectionsView({
                         : 'Не проверен'}
               </span>
             </div>
+            <div className="button-row">
+              <button type="button" disabled={checkingVK} onClick={() => void checkVK()}>
+                {checkingVK ? 'Проверяем подключение…' : 'Проверить подключение'}
+              </button>
+              <OpenVKReportsButton />
+            </div>
+            {(data.vk?.message || checkError) && (
+              <p className="helper-text" role="status">
+                {checkError ?? data.vk?.message}
+                {data.vk?.checkedAt && !checkError && (
+                  <>
+                    {' '}
+                    Проверено{' '}
+                    <time dateTime={data.vk.checkedAt}>
+                      {new Date(data.vk.checkedAt).toLocaleString('ru-RU', {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      })}
+                    </time>
+                    .
+                  </>
+                )}
+              </p>
+            )}
             <p>
               Войди в отдельном окне и открой «Моя музыка». Сбор начнётся с первой записи и будет
               постепенно прокручивать список. Оставь окно VK открытым.

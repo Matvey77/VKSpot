@@ -11,6 +11,7 @@ import {
   VolumeX,
 } from 'lucide-react'
 import { formatDuration as duration } from '../../../../../core/library'
+import { OpenVKReportsButton } from '../../../components/ui/OpenVKReportsButton'
 import type { TrackRow } from '../../../../../shared/types'
 
 export function VKOriginalCard({
@@ -172,6 +173,7 @@ export function VKOriginalCard({
               <RotateCcw size={13} aria-hidden="true" />
               Повторить
             </button>
+            <OpenVKReportsButton className="secondary" />
             {onOpenVK && /Подключения|Войди|Мою музыку|капч/i.test(error) && (
               <button type="button" className="secondary" onClick={onOpenVK}>
                 <ExternalLink size={13} aria-hidden="true" />

@@ -4,6 +4,7 @@ import { Spotify } from '../integrations/spotify/api'
 import { SpotifyBrowser } from '../integrations/spotify/browser'
 import { SpotifyPreviewService } from '../integrations/spotify/preview'
 import { Store } from '../storage'
+import type { VKDiagnostics } from '../integrations/vk/diagnostics'
 import { VKAudioPlayer } from '../integrations/vk/audio'
 import { VKSessionManager } from '../integrations/vk/session'
 import { createHandler } from './router'
@@ -22,6 +23,7 @@ export type IpcServices = {
   spotifyPreview: SpotifyPreviewService
   vkAudio: VKAudioPlayer
   vkSession: VKSessionManager
+  vkDiagnostics: VKDiagnostics
   dataPath: string
   changed: () => void
   verifySpotifyProfile: () => Promise<void>

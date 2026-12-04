@@ -78,7 +78,7 @@ export function VKSettings({
                 {testingVKProxy ? (
                   <Loader2 size={13} className="spinning" aria-hidden="true" />
                 ) : null}
-                <span>{testingVKProxy ? 'Проверка…' : 'Проверить VK'}</span>
+                <span>{testingVKProxy ? 'Проверка…' : 'Проверить прокси'}</span>
               </button>
             </div>
           </div>
@@ -92,12 +92,14 @@ export function VKSettings({
               {vkProxyResult.ok ? (
                 <>
                   <Check size={14} aria-hidden="true" />
-                  <span>Подключение к VK успешно ({vkProxyResult.latencyMs} мс)</span>
+                  <span>Сервер VK ответил через прокси ({vkProxyResult.latencyMs} мс)</span>
                 </>
               ) : (
                 <>
                   <X size={14} aria-hidden="true" />
-                  <span>Ошибка подключения к VK: {humanizeError(vkProxyResult.error)}</span>
+                  <span>
+                    Прокси не смог подключиться к VK. {humanizeError(vkProxyResult.error)}
+                  </span>
                 </>
               )}
             </div>

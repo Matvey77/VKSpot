@@ -45,7 +45,7 @@ export function vkAudioPage(
         row.className = 'track' + (target && config.blocked ? ' audio_item_disabled' : '');
         row.dataset.testid = 'MusicTrackRow'; row.style.top = index * 54 + 'px';
         if (config.ids) row.dataset.audioId = '42_' + (index + 1);
-        if (!config.noAria) row.setAttribute('aria-posinset', index + 1);
+        if (!config.noAria) { row.setAttribute('aria-posinset', index + 1); row.setAttribute('aria-setsize', config.total); }
         if (active === index) row.dataset.playing = '1';
         row.innerHTML = '<span data-testid="MusicTrackRow_Title">' + (target || index === 0 ? 'Original (Live)' : 'Song ' + index) + '</span><span data-testid="MusicTrackRow_Authors">' + (target ? 'Synthetic Artist' : index === 0 ? 'Another Artist' : 'Fixture Artist') + '</span><span data-testid="MusicTrackRow_Duration">' + (active === index && config.webAudio ? '0:' + String(elapsed).padStart(2, '0') : active === index && config.stalled ? '0:00' : '3:43') + '</span><button data-testid="MusicTrackRow_' + (active === index ? 'Pause' : 'Play') + '">' + (active === index ? 'Pause' : 'Play') + '</button>';
         row.querySelector('button').onclick = () => {
@@ -425,7 +425,10 @@ export function currentVKAudioPage(
       const count = Math.min(config.total, loadedLimit);
       for (let i = 0; i < count; i++) {
         const isTarget = !config.missing && i === config.targetIndex;
-        list.append(buildRow(makeTrack(i, isTarget), false));
+        const row = buildRow(makeTrack(i, isTarget), false);
+        row.setAttribute('aria-posinset', String(i + 1));
+        row.setAttribute('aria-setsize', String(config.total));
+        list.append(row);
       }
     }
 

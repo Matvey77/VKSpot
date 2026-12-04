@@ -1,8 +1,10 @@
+import { shell } from 'electron'
+import { mkdir } from 'node:fs/promises'
 import { z } from 'zod'
 import type { IpcHandler, IpcServices } from '../register'
 
 export function registerVkIpc(handler: IpcHandler, services: IpcServices): void {
-  const { vkAudio, vkSession } = services
+  const { vkAudio, vkSession, vkDiagnostics } = services
 
   handler('playVKTrack', async (track) => {
     const schema = z.object({
@@ -29,6 +31,16 @@ export function registerVkIpc(handler: IpcHandler, services: IpcServices): void 
   )
 
   handler('openVK', () => vkSession.openVK())
+  handler('checkVKConnection', () => vkSession.checkConnection())
+  handler('openVKReports', async () => {
+    try {
+      await mkdir(vkDiagnostics.folder, { recursive: true })
+      const failure = await shell.openPath(vkDiagnostics.folder)
+      if (failure) throw new Error(failure)
+    } catch {
+      throw new Error('Не удалось открыть папку отчётов VK.')
+    }
+  })
   handler('extractVK', (options) => vkSession.extractVK(options))
   handler('cancelVKExtraction', () => vkSession.cancelVKExtraction())
   handler('clearVK', async () => {

@@ -1,16 +1,48 @@
 import { BrowserWindow, WebContentsView, session } from 'electron'
 import { readFileSync } from 'node:fs'
 import { classifyVKPage } from './status'
-import { requestVKPage, vkPagePreload } from './page-client'
+import {
+  isExactVKLibraryURL,
+  loadVKDocument,
+  requestVKPage,
+  vkLibraryURL,
+  vkPagePreload,
+} from './page-client'
+import { humanizeNetworkError } from '../../../shared/ru'
+import type { VKDiagnostics, VKDiagnosticReason } from './diagnostics'
 import { ensureVKSessionPolicy } from './vk-session-policy'
 import { vkExportOptionsSchema, vkImportPreview, vkProgressSchema } from '../../../core/vk-import'
 import type { ImportPreview, VKStatus } from '../../../shared/model'
+
+function isVKPageURL(address: string): boolean {
+  try {
+    const url = new URL(address)
+    return (
+      /^https:\/\/(?:(?:login|id)\.)?vk\.(?:com|ru)$/.test(url.origin) &&
+      !url.username &&
+      !url.password
+    )
+  } catch {
+    return false
+  }
+}
+
+function restrictVKPage(contents: Electron.WebContents): void {
+  contents.on('will-navigate', (event) => {
+    if (!isVKPageURL(event.url)) event.preventDefault()
+  })
+  contents.on('will-redirect', (event) => {
+    if (event.isMainFrame && !isVKPageURL(event.url)) event.preventDefault()
+  })
+  ensureVKSessionPolicy(contents.session)
+}
 
 interface VKSessionOptions {
   backgroundTest: boolean
   onChange: () => void
   onProgress: (progress: unknown) => void
   resolveResource: (path: string) => string
+  diagnostics?: VKDiagnostics
 }
 
 export class VKSessionManager {
@@ -24,6 +56,7 @@ export class VKSessionManager {
   private vkLastChecked: VKStatus = { state: 'unknown' }
   private vkCheckRevision = 0
   private vkNavigationURL: string | null = null
+  private manualCheck?: { controller: AbortController; result: Promise<VKStatus> }
 
   constructor(private readonly options: VKSessionOptions) {}
 
@@ -33,6 +66,131 @@ export class VKSessionManager {
 
   public libraryURL(): string | null {
     return this.personalAudioURL
+  }
+
+  applyNetworkChange(): void {
+    this.manualCheck?.controller.abort()
+    this.resetVKStatus('Сетевые настройки VK изменены. Проверь подключение.')
+  }
+
+  reportPlaybackStatus(state: 'connected' | 'sign-in' | 'error', libraryURL?: string): void {
+    if (state === 'connected') {
+      this.personalAudioURL = vkLibraryURL(libraryURL) ?? this.personalAudioURL
+      if (this.vkStatus.state === 'connected') return
+      this.finishVKCheck({ state, message: 'Личная медиатека VK открылась.' })
+    } else if (state === 'sign-in') {
+      this.personalAudioURL = null
+      this.finishVKCheck({ state, message: 'VK просит войти в аккаунт.' })
+    } else {
+      this.finishVKCheck({ state, message: 'Плеер не смог открыть VK. Проверь подключение.' })
+    }
+  }
+
+  checkConnection(): Promise<VKStatus> {
+    if (this.manualCheck && !this.manualCheck.controller.signal.aborted)
+      return this.manualCheck.result
+    const controller = new AbortController()
+    const result = this.runConnectionCheck(controller.signal).finally(() => {
+      if (this.manualCheck?.controller === controller) this.manualCheck = undefined
+    })
+    this.manualCheck = { controller, result }
+    return result
+  }
+
+  private async runConnectionCheck(cancel: AbortSignal): Promise<VKStatus> {
+    const id = this.options.diagnostics?.begin('check')
+    this.beginVKCheck()
+    let checkWindow: BrowserWindow | undefined
+    let network: 'online' | 'offline' | 'unknown' = 'unknown'
+    let reason: VKDiagnosticReason = 'unknown'
+    let result: Pick<VKStatus, 'state' | 'message'> = {
+      state: 'unknown',
+      message: 'VK ответил. Личная медиатека ещё не подтвердилась.',
+    }
+    try {
+      checkWindow = new BrowserWindow({
+        title: 'VKSpot — проверка подключения VK',
+        show: false,
+        focusable: false,
+        skipTaskbar: true,
+        width: 1100,
+        height: 800,
+        paintWhenInitiallyHidden: true,
+        webPreferences: {
+          partition: 'persist:vkspot-vk',
+          preload: vkPagePreload,
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          backgroundThrottling: false,
+        },
+      })
+      const contents = checkWindow.webContents
+      restrictVKPage(contents)
+      contents.setAudioMuted(true)
+      contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      const signal = AbortSignal.any([cancel, AbortSignal.timeout(20000)])
+      await loadVKDocument(contents, 'https://vk.com/audio', signal)
+      network = 'online'
+      let followed: string | null = null
+      while (!signal.aborted) {
+        const probe = await requestVKPage(contents, 'library', [], signal)
+        if (probe.signIn) {
+          this.personalAudioURL = null
+          reason = 'sign-in'
+          result = { state: 'sign-in', message: 'VK просит войти. Нажми «Открыть VK».' }
+          break
+        }
+        if (probe.pageError) {
+          reason = 'error'
+          result = {
+            state: 'error',
+            message: 'VK показал ошибку страницы. Открой VK или повтори проверку.',
+          }
+          break
+        }
+        const current = contents.getURL()
+        if (isExactVKLibraryURL(current) && probe.personalContent) {
+          this.personalAudioURL = vkLibraryURL(current)
+          reason = 'connected'
+          result = { state: 'connected', message: 'Личная медиатека VK открылась.' }
+          break
+        }
+        const target = vkLibraryURL(probe.link) ?? vkLibraryURL(current)
+        if (target && followed !== target && !isExactVKLibraryURL(current)) {
+          followed = target
+          await loadVKDocument(contents, target, signal)
+        } else {
+          await new Promise<void>((resolve) => setTimeout(resolve, 200))
+        }
+      }
+      signal.throwIfAborted()
+    } catch (error) {
+      reason = cancel.aborted ? 'cancelled' : 'error'
+      if (!cancel.aborted && network !== 'online') {
+        network = /ERR_[A-Z_]+/.test(error instanceof Error ? error.message : '')
+          ? 'offline'
+          : 'unknown'
+        result = {
+          state: 'error',
+          message: humanizeNetworkError(
+            error,
+            'Страница VK не ответила вовремя. Проверь сеть или прокси.',
+          ),
+        }
+      } else if (!cancel.aborted) {
+        result = {
+          state: 'unknown',
+          message: 'VK ответил. Открой «Мою музыку» и повтори проверку.',
+        }
+      }
+    } finally {
+      if (checkWindow && !checkWindow.isDestroyed()) checkWindow.destroy()
+      if (id)
+        this.options.diagnostics?.record(id, 'check-result', { actor: 'vkspot', reason, network })
+    }
+    if (!cancel.aborted) this.finishVKCheck(result)
+    return this.getStatus()
   }
 
   private beginVKCheck(): void {
@@ -127,6 +285,7 @@ export class VKSessionManager {
   }
 
   public openVK(): void {
+    this.options.diagnostics?.begin('open')
     if (this.vkWindow && !this.vkWindow.isDestroyed()) {
       this.vkWindow.focus()
       if (this.vkView && this.vkNavigationURL === null && this.vkView.webContents.getURL()) {
@@ -191,30 +350,11 @@ export class VKSessionManager {
       this.vkWindow.showInactive()
     }
     this.vkWindow.on('resize', resize)
-    const allowed = (url: string) => {
-      try {
-        const parsed = new URL(url)
-        return (
-          parsed.protocol === 'https:' &&
-          ['vk.com', 'vk.ru', 'id.vk.com', 'id.vk.ru', 'login.vk.com', 'login.vk.ru'].includes(
-            parsed.hostname,
-          )
-        )
-      } catch {
-        return false
-      }
-    }
-    this.vkView.webContents.on('will-navigate', (event, url) => {
-      if (!allowed(url)) event.preventDefault()
-    })
-    this.vkView.webContents.on('will-redirect', (event, url) => {
-      if (!allowed(url)) event.preventDefault()
-    })
+    restrictVKPage(contents)
     this.vkView.webContents.setWindowOpenHandler(({ url }) => {
-      if (allowed(url)) void this.vkView?.webContents.loadURL(url).catch(() => {})
+      if (isVKPageURL(url)) void this.vkView?.webContents.loadURL(url).catch(() => {})
       return { action: 'deny' }
     })
-    ensureVKSessionPolicy(this.vkView.webContents.session)
     const ownedWindow = this.vkWindow
     const ownedView = this.vkView
     this.vkWindow.on('closed', () => {
@@ -452,6 +592,7 @@ export class VKSessionManager {
     if (this.vkExtracting) {
       throw new Error('Останови сбор списка VK перед выходом из аккаунта.')
     }
+    this.manualCheck?.controller.abort()
     const vkSession =
       this.vkView && !this.vkView.webContents.isDestroyed()
         ? this.vkView.webContents.session

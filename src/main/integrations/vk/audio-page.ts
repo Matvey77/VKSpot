@@ -1,4 +1,26 @@
 import type { VKAudioTrack, VKAudioResult } from './audio'
+import type { VKEvidence } from './diagnostics'
+
+type VKPagePlaybackResult = VKAudioResult & {
+  needsCleanReload?: boolean
+  evidence?: VKEvidence
+  failureReason?: 'sign-in' | 'not-found' | 'search-incomplete' | 'error'
+}
+
+type ConfirmedPlayback = {
+  identity: { id: string; title: string; artist: string }
+  readRow: () => { active: boolean; time: string } | undefined
+  media?: HTMLMediaElement
+  elapsed: number | null
+  advancedAt: number
+}
+
+let confirmedPlayback: ConfirmedPlayback | undefined
+let searchEvidence: VKEvidence = {}
+
+export function readVKSearchEvidence(): VKEvidence {
+  return searchEvidence
+}
 
 export type VKAudioVolumeResult = {
   mediaUpdated: boolean
@@ -6,9 +28,13 @@ export type VKAudioVolumeResult = {
 }
 
 export type VKPlaybackInspection = {
-  status: 'playing' | 'paused' | 'other-track' | 'advertising' | 'idle'
+  status: 'playing' | 'paused' | 'other-track' | 'advertising' | 'idle' | 'ended' | 'unknown'
   elapsed: number | null
   duration: number | null
+  titleMatch?: boolean
+  artistMatch?: boolean
+  rowActive?: boolean
+  clockAdvanced?: boolean
 }
 
 const trackRowSelector =
@@ -26,6 +52,28 @@ export function inspectVKLibraryPage() {
   return {
     link: readVKLibraryLink(),
     signIn: isVKSignInPage(),
+    pageError: [
+      ...document.querySelectorAll('.error_page, [data-testid*="error"], [role="alert"]'),
+    ].some(
+      (node) =>
+        node.getClientRects().length > 0 &&
+        /страница не найдена|ошибка загрузки|не удалось загрузить|page not found|something went wrong/i.test(
+          node.textContent ?? '',
+        ),
+    ),
+    personalContent: [
+      ...document.querySelectorAll(
+        trackSelector +
+          ', [data-testid="AudioCatalog_Empty"], [data-testid="MusicTracksList_Empty"], .audio_page__empty',
+      ),
+    ].some(
+      (node) =>
+        node.getClientRects().length > 0 &&
+        getComputedStyle(node).visibility !== 'hidden' &&
+        !node.closest(
+          'aside, [data-testid*="Recommendation"], [data-testid*="Recent"], [data-testid*="PlaylistSnippet"]',
+        ),
+    ),
     hasLibrary: !!document.querySelector(
       [trackSelector, ...libraryScopes, '[role="dialog"]', 'img[src*="captcha"]'].join(','),
     ),
@@ -424,12 +472,17 @@ export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
       const matches = matchesMeta(legacyTitle, legacyArtist, expected.title, expected.artist)
       const playerRunning = running && matches && !advertising
       const playerTimer = playerRunning ? legacyTimerEl?.textContent?.trim() : undefined
-      const hasOtherTrackPlaying =
-        running && !advertising && Boolean(normal(legacyTitle) || normal(legacyArtist)) && !matches
+      const titleKnown = Boolean(normal(legacyTitle))
+      const artistKnown = Boolean(normal(legacyArtist))
+      const hasOtherTrackPlaying = running && !advertising && titleKnown && artistKnown && !matches
       return {
         advertising,
         playerRunning,
         playerTimer,
+        running,
+        clockText: legacyTimerEl?.textContent?.trim(),
+        titleMatch: titleKnown ? matchesMeta(legacyTitle, '', expected.title, '') : undefined,
+        artistMatch: artistKnown ? matchesMeta('', legacyArtist, '', expected.artist) : undefined,
         hasOtherTrackPlaying,
         barFound: true,
         barMatches: matches,
@@ -592,14 +645,22 @@ export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
     const playerRunning = bar
       ? barRunning && barMatches && !advertising
       : headerRunning && headerMatches
-    const hasOtherTrackPlaying = bar
-      ? barRunning && !advertising && Boolean(normal(barTitle) || normal(barArtist)) && !barMatches
-      : headerRunning && Boolean(normal(headerRaw)) && !headerMatches
+    const title = bar ? barTitle : headerParts.slice(1).join(' - ')
+    const artist = bar ? barArtist : headerParts.length >= 2 ? headerParts[0] : ''
+    const hasOtherTrackPlaying =
+      (bar ? barRunning : headerRunning) &&
+      !advertising &&
+      Boolean(normal(title) && normal(artist)) &&
+      !(bar ? barMatches : headerMatches)
 
     return {
       advertising,
       playerRunning,
       playerTimer: playerRunning ? barTimer : undefined,
+      running: bar ? barRunning : headerRunning,
+      clockText: barTimer,
+      titleMatch: title ? matchesMeta(title, '', expected.title, '') : undefined,
+      artistMatch: artist ? matchesMeta('', artist, '', expected.artist) : undefined,
       hasOtherTrackPlaying,
       barFound: Boolean(bar || headerMini),
       barMatches: bar ? barMatches : headerMatches,
@@ -625,9 +686,9 @@ export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
 export type VKAudioHelpers = ReturnType<typeof createVKAudioHelpers>
 
 export async function playVKLibraryTrack(
-  track: VKAudioTrack & { skipSearch?: boolean },
+  track: VKAudioTrack & { skipSearch?: boolean; searchDeadline?: number },
   helpers: VKAudioHelpers,
-): Promise<VKAudioResult & { needsCleanReload?: boolean }> {
+): Promise<VKPagePlaybackResult> {
   const world = globalThis as typeof globalThis & {
     __VKSPOT_AUDIO__?: { cancelled: boolean; message?: string }
   }
@@ -636,7 +697,23 @@ export async function playVKLibraryTrack(
   world.__VKSPOT_AUDIO__ = operation
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
   const cancelled = () => operation.cancelled || world.__VKSPOT_AUDIO__ !== operation
-  const fail = (error: string): VKAudioResult => ({ playing: false, error })
+  confirmedPlayback = undefined
+  searchEvidence = { phase: 'loading-list' }
+  const fail = (
+    error: string,
+    failureReason: VKPagePlaybackResult['failureReason'] = 'error',
+  ): VKPagePlaybackResult => ({
+    playing: false,
+    error,
+    failureReason,
+    evidence: { ...searchEvidence },
+  })
+  const signIn = () => fail('Войди в VK в разделе «Подключения» и открой «Мою музыку».', 'sign-in')
+  const missing = () =>
+    fail(
+      'Запись не найдена в личной медиатеке VK. Проверь аккаунт, «Мою музыку» и актуальность исходного списка.',
+      'not-found',
+    )
 
   const {
     durationPattern,
@@ -919,17 +996,14 @@ export async function playVKLibraryTrack(
     for (const element of scope.querySelectorAll<HTMLElement>(trackSelector)) {
       const node = element.closest<HTMLElement>(trackRowSelector) ?? element
       if (node.closest(excluded) || !visible(node)) continue
-      if (!customScope) {
-        const sec = node.closest('section')
-        if (
-          sec &&
-          /^(?:все треки|все плейлисты|all tracks|all playlists|недавно прослушанные|recently played)$/i.test(
-            sectionHeadingText(sec),
-          )
-        ) {
-          continue
-        }
-      }
+      const sec = node.closest('section')
+      if (
+        sec &&
+        /^(?:все треки|все плейлисты|all tracks|all playlists|недавно прослушанные|recently played)$/i.test(
+          sectionHeadingText(sec),
+        )
+      )
+        continue
       if (
         shuffleBtn &&
         node.compareDocumentPosition(shuffleBtn) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -1106,7 +1180,7 @@ export async function playVKLibraryTrack(
   const startPlayback = async (
     found: ReturnType<typeof read>,
     activeScope?: Element,
-  ): Promise<VKAudioResult | null> => {
+  ): Promise<VKPagePlaybackResult | null> => {
     if (found.blocked)
       return fail('VK пометил эту запись как недоступную. Проверь её в «Моей музыке».')
     found.node.scrollIntoView({ block: 'nearest' })
@@ -1123,6 +1197,36 @@ export async function playVKLibraryTrack(
       current.node.querySelector<HTMLElement>(
         '.audio_row__play_btn, .audio_row__cover_back, [data-testid="MusicTrackRow_Play"], button[aria-label*="прослушивание" i], [role="button"][aria-label*="прослушивание" i], button[aria-label*="Воспроизвести" i], [role="button"][aria-label*="Воспроизвести" i], button[aria-label*="Продолжить" i], [role="button"][aria-label*="Продолжить" i], button[aria-label*="Слушать" i], [role="button"][aria-label*="Слушать" i], button[aria-label*="Play" i], [role="button"][aria-label*="Play" i], .audio_play',
       )
+    const match =
+      targetId && targetId === current.id
+        ? 'id'
+        : track.position && track.position === current.position
+          ? 'metadata-position'
+          : 'metadata'
+    searchEvidence = { ...searchEvidence, phase: 'selected', match }
+    const selected = (item: ReturnType<typeof read>) =>
+      current.id
+        ? item.id === current.id
+        : item.title === current.title &&
+          item.artist === current.artist &&
+          (!current.position || !item.position || current.position === item.position)
+    const activeRow = () => {
+      const row = rows(activeScope?.isConnected ? activeScope : undefined).find(
+        (item) => selected(item) && isNodePlaying(item.node),
+      )
+      return row && { active: true, time: readRowTime(row.node) }
+    }
+    const confirm = (elapsed: number | null, media?: HTMLMediaElement): VKPagePlaybackResult => {
+      confirmedPlayback = {
+        identity: { id: current.id, title: current.title, artist: current.artist },
+        readRow: activeRow,
+        media,
+        elapsed,
+        advancedAt: Date.now(),
+      }
+      searchEvidence = { ...searchEvidence, phase: 'playing', clockAdvanced: true }
+      return { playing: true, evidence: { ...searchEvidence } }
+    }
     const alreadyPlayingRow = isNodePlaying(current.node)
     if (!alreadyPlayingRow) {
       document.querySelectorAll<HTMLMediaElement>('audio, video').forEach((media) => media.pause())
@@ -1156,8 +1260,15 @@ export async function playVKLibraryTrack(
         continue
       }
       operation.message = 'Запись найдена. Ожидаем начало воспроизведения VK…'
-      const active = choose(rows(activeScope), true)
-      const counter = playerState.playerRunning || Boolean(active && isNodePlaying(active.node))
+      const active = activeRow()
+      const counter = playerState.playerRunning || Boolean(active)
+      searchEvidence = {
+        ...searchEvidence,
+        phase: 'confirming',
+        titleMatch: playerState.titleMatch,
+        artistMatch: playerState.artistMatch,
+        rowActive: !!active,
+      }
       for (const media of document.querySelectorAll<HTMLMediaElement>('audio')) {
         const start = baseline.get(media)
         if (start === undefined || media.currentTime < start) baseline.set(media, media.currentTime)
@@ -1168,14 +1279,12 @@ export async function playVKLibraryTrack(
           media.readyState >= 2 &&
           media.currentTime > start + 0.15
         )
-          return { playing: true }
+          return confirm(media.currentTime, media)
       }
       const time =
         playerState.playerRunning && playerState.playerTimer
           ? playerState.playerTimer
-          : active
-            ? readRowTime(active.node)
-            : undefined
+          : active?.time
       const parsedClock = time ? parseClock(time) : null
       if ((active || playerState.playerRunning) && parsedClock) {
         if (firstCountdown !== undefined && parsedClock.countdown !== firstCountdown) {
@@ -1186,7 +1295,13 @@ export async function playVKLibraryTrack(
           const delta = parsedClock.countdown
             ? firstElapsed - parsedClock.seconds
             : parsedClock.seconds - firstElapsed
-          if (delta > 0 && delta < 5) return { playing: true }
+          if (delta > 0 && delta < 5) {
+            const elapsed =
+              parsedClock.countdown && track.duration != null
+                ? Math.max(0, track.duration - parsedClock.seconds)
+                : parsedClock.seconds
+            return confirm(elapsed)
+          }
         }
         if (counter) {
           if (
@@ -1211,12 +1326,12 @@ export async function playVKLibraryTrack(
     )
   }
 
-  const deadline = Date.now() + 45000
+  const deadline = track.searchDeadline ?? Date.now() + 45000
   let sawRows = false
-  const readyDeadline = Date.now() + 3000
+  const readyDeadline = Math.min(deadline, Date.now() + 3000)
   while (Date.now() < readyDeadline) {
     if (cancelled()) return fail('Поиск оригинала VK отменён.')
-    if (isVKSignInPage()) return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
+    if (isVKSignInPage()) return signIn()
     const initialItems = rows()
     if (initialItems.length > 0) {
       sawRows = true
@@ -1233,6 +1348,7 @@ export async function playVKLibraryTrack(
     if (played) return played
   }
 
+  searchEvidence = { ...searchEvidence, phase: 'searching' }
   const searchInput = !track.skipSearch ? findMusicSearchInput() : null
   if (searchInput && (track.title.trim() || track.artist.trim())) {
     const qFull = [track.artist.trim(), track.title.trim()].filter(Boolean).join(' ')
@@ -1243,10 +1359,12 @@ export async function playVKLibraryTrack(
       .trim()
     const qTitle = track.title.trim()
     const queries = [...new Set([qFull, qSimplified, qTitle].filter((item) => item.length > 0))]
+    const searchEnd = Math.min(deadline, Date.now() + 18000)
     let searchTouched = false
     for (const query of queries) {
+      if (Date.now() >= searchEnd) break
       if (cancelled()) return fail('Поиск оригинала VK отменён.')
-      if (isVKSignInPage()) return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
+      if (isVKSignInPage()) return signIn()
       searchTouched = true
       setSearchInputValue(searchInput, query)
       await sleep(150)
@@ -1275,25 +1393,24 @@ export async function playVKLibraryTrack(
         }
       }
       await sleep(350)
-      const queryDeadline = Date.now() + 8000
+      const queryDeadline = Math.min(searchEnd, Date.now() + 8000)
       let globalSeenAt = 0
       let expandedMyTracks = false
       while (Date.now() < queryDeadline && Date.now() < deadline) {
         if (cancelled()) return fail('Поиск оригинала VK отменён.')
-        if (isVKSignInPage())
-          return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
+        if (isVKSignInPage()) return signIn()
         const mySec = findMyTracksSearchSection()
         const isPersonalExpandedView =
           expandedMyTracks &&
           (/[?&]block=my_audio/i.test(location.search) || (!mySec && !hasGlobalSearchSection()))
-        const searchScope = mySec ?? (isPersonalExpandedView ? document.body : null)
-        if (searchScope) {
+        const searchScope = mySec ?? undefined
+        if (searchScope || isPersonalExpandedView) {
           sawRows = true
-          const myItems = rows(mySec ?? undefined)
+          const myItems = rows(searchScope)
           for (let attempt = 0; attempt < 3; attempt++) {
-            const hit = choose(rows(mySec ?? undefined))
+            const hit = choose(rows(searchScope))
             if (!hit) break
-            const played = await startPlayback(hit, mySec ?? undefined)
+            const played = await startPlayback(hit, searchScope)
             if (played) return played
           }
           if (mySec && !expandedMyTracks && myItems.length > 0) {
@@ -1348,7 +1465,7 @@ export async function playVKLibraryTrack(
           }),
         )
       }
-      const clearDeadline = Date.now() + 2500
+      const clearDeadline = Math.min(deadline, Date.now() + 2500)
       while (Date.now() < clearDeadline && hasGlobalSearchSection()) {
         if (cancelled()) return fail('Поиск оригинала VK отменён.')
         await sleep(150)
@@ -1357,8 +1474,7 @@ export async function playVKLibraryTrack(
         return {
           playing: false,
           needsCleanReload: true,
-          error:
-            'Запись не найдена в личной медиатеке VK. Проверь аккаунт, «Мою музыку» и актуальность исходного списка.',
+          evidence: { ...searchEvidence },
         }
       }
     }
@@ -1366,14 +1482,63 @@ export async function playVKLibraryTrack(
 
   let scroller: HTMLElement | undefined
   let hintTried = false
+  let previousScope: Element | undefined
   let scannedTop = false
   let endAt = 0
   let signature = ''
+  let total = 0
+  const positions = new Set<number>()
   while (Date.now() < deadline) {
     if (cancelled()) return fail('Поиск оригинала VK отменён.')
-    if (isVKSignInPage()) return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
+    if (isVKSignInPage()) return signIn()
     const items = rows()
-    if (!items.length) {
+    const first = items[0]
+    const currentScroller = first ? scrollerFor(first.node) : undefined
+    const scope = first?.node.closest(libraryScopes.join(',')) ?? currentScroller
+    if (scroller !== currentScroller || previousScope !== scope) {
+      previousScope = scope
+      scroller = currentScroller
+      scannedTop = false
+      signature = ''
+      endAt = 0
+      total = 0
+      positions.clear()
+    }
+    const listBusy =
+      document.body?.getAttribute('aria-busy') === 'true' ||
+      !!scope?.closest('[aria-busy="true"]') ||
+      [...(scope?.querySelectorAll('[aria-busy="true"], [role="progressbar"]') ?? [])].some(
+        (node) => !node.closest(trackSelector) && visible(node),
+      )
+    const empty = [
+      ...document.querySelectorAll(
+        '[data-testid="AudioCatalog_Empty"], [data-testid="MusicTracksList_Empty"], .audio_page__empty',
+      ),
+    ].some((node) => visible(node) && !node.closest(excluded))
+    for (const item of items) {
+      const numbered = item.node.closest('[aria-posinset]') ?? item.node
+      const size = Number(
+        numbered.getAttribute('aria-setsize') ??
+          item.node.closest('[aria-setsize]')?.getAttribute('aria-setsize'),
+      )
+      if (Number.isSafeInteger(size) && size > 0 && size !== total) {
+        total = size
+        positions.clear()
+      }
+      if (total && item.position && item.position <= total) positions.add(item.position)
+    }
+    searchEvidence = {
+      phase: items.length ? 'scanning' : 'loading-list',
+      visibleRows: items.length,
+      listBusy,
+      total: total || undefined,
+      seenPositions: positions.size,
+    }
+    if (!listBusy && empty && !items.length) {
+      searchEvidence.phase = 'complete-list'
+      return missing()
+    }
+    if (!first || !scroller) {
       await sleep(200)
       continue
     }
@@ -1384,18 +1549,11 @@ export async function playVKLibraryTrack(
       if (played) return played
       continue
     }
-    scroller ??= scrollerFor(items[0].node)
     if (!hintTried && track.position && track.position > 1) {
       hintTried = true
-      const first = items[0]
       const height = first.node.getBoundingClientRect().height || 48
       scroller.scrollTop += (track.position - (first.position ?? 1)) * height
       await sleep(250)
-      const afterJump = rows()
-      const maxPos = afterJump.reduce((m, item) => Math.max(m, item.position ?? 0), 0)
-      if (afterJump.length > 0 && maxPos > 0 && maxPos < track.position) {
-        scannedTop = true
-      }
       continue
     }
     if (!scannedTop) {
@@ -1409,7 +1567,7 @@ export async function playVKLibraryTrack(
       scroller.scrollHeight,
       scroller.scrollTop,
     ])
-    if (nextSignature !== signature) {
+    if (nextSignature !== signature || listBusy) {
       signature = nextSignature
       endAt = 0
     }
@@ -1420,24 +1578,30 @@ export async function playVKLibraryTrack(
       scroller === document.scrollingElement ||
       scroller === document.documentElement ||
       scroller === document.body
-    ) {
+    )
       window.dispatchEvent(new Event('scroll'))
-    }
-    if (Math.abs(scroller.scrollTop - before) < 1) {
+    if (
+      Math.abs(scroller.scrollTop - before) < 1 &&
+      !listBusy &&
+      total > 0 &&
+      positions.size === total
+    ) {
       endAt ||= Date.now()
-      if (Date.now() - endAt > 6000)
-        return fail(
-          'Запись не найдена в личной медиатеке VK. Проверь аккаунт, «Мою музыку» и актуальность исходного списка.',
-        )
+      if (Date.now() - endAt >= 1000) {
+        searchEvidence.phase = 'complete-list'
+        return missing()
+      }
     } else {
       endAt = 0
     }
     await sleep(150)
   }
+  searchEvidence = { ...searchEvidence, phase: 'unconfirmed-list' }
   return fail(
     sawRows
-      ? 'Не удалось найти запись за 45 секунд. Личная медиатека VK подгружается медленно; повтори попытку или открой её в «Подключениях».'
+      ? 'Поиск в личной медиатеке VK не завершился за 45 секунд. Повтори попытку или открой «Мою музыку» в разделе «Подключения».'
       : 'VK не показал список личной музыки. Открой «Подключения → VK», войди и перейди в «Мою музыку».',
+    'search-incomplete',
   )
 }
 
@@ -1447,46 +1611,68 @@ export function inspectVKPlaybackState(
   helpers: VKAudioHelpers,
 ): VKPlaybackInspection {
   const { normal, parseClock, readPlayerBar } = helpers
-  const state = readPlayerBar({
-    title: normal(expected.title),
-    artist: normal(expected.artist),
+  const confirmed = confirmedPlayback
+  const state = readPlayerBar(
+    confirmed?.identity ?? {
+      title: normal(expected.title),
+      artist: normal(expected.artist),
+    },
+  )
+  const row = confirmed?.readRow()
+  const media = confirmed?.media
+  const mediaPlaying = media?.isConnected && !media.paused && !media.ended && media.readyState >= 2
+  const duration =
+    media && Number.isFinite(media.duration) && media.duration > 0
+      ? Math.round(media.duration)
+      : (expected.duration ?? null)
+  const consistentPartialBar =
+    state.running && state.titleMatch === true && state.artistMatch !== false
+  const timer =
+    state.playerTimer || row?.time || (consistentPartialBar ? state.clockText : undefined)
+  const clock = timer ? parseClock(timer) : null
+  const elapsed = mediaPlaying
+    ? media.currentTime
+    : clock && (!clock.countdown || duration)
+      ? clock.countdown
+        ? Math.max(0, duration! - clock.seconds)
+        : clock.seconds
+      : null
+  const changed =
+    elapsed !== null &&
+    confirmed?.elapsed != null &&
+    Math.abs(elapsed - confirmed.elapsed) > 0.08 &&
+    (!state.hasOtherTrackPlaying || row?.active)
+  if (confirmed && elapsed !== null) {
+    if (changed) {
+      confirmed.advancedAt = Date.now()
+    }
+    confirmed.elapsed = elapsed
+  }
+  const clockAdvanced = !!confirmed && Date.now() - confirmed.advancedAt < 2400
+  const snapshot = (status: VKPlaybackInspection['status']): VKPlaybackInspection => ({
+    status,
+    elapsed: elapsed === null ? null : Math.floor(elapsed),
+    duration,
+    titleMatch: state.titleMatch,
+    artistMatch: state.artistMatch,
+    rowActive: !!row?.active,
+    clockAdvanced,
   })
-  if (state.advertising) {
-    return { status: 'advertising', elapsed: null, duration: expected.duration ?? null }
+  if (state.advertising) return snapshot('advertising')
+  if (state.hasOtherTrackPlaying && !(row?.active && changed)) return snapshot('other-track')
+  if (media?.ended && !state.playerRunning) return snapshot('ended')
+  if (
+    mediaPlaying ||
+    state.playerRunning ||
+    (clockAdvanced && (row?.active || consistentPartialBar))
+  )
+    return snapshot('playing')
+  if (media?.paused || state.barMatches) {
+    if (duration && confirmed?.elapsed != null && confirmed.elapsed >= duration - 1)
+      return snapshot('ended')
+    return snapshot(media?.paused ? 'paused' : 'unknown')
   }
-  if (state.hasOtherTrackPlaying) {
-    return { status: 'other-track', elapsed: null, duration: null }
-  }
-  let mediaElapsed: number | null = null
-  let mediaDuration: number | null = expected.duration ?? null
-  let mediaPlaying = false
-  for (const media of document.querySelectorAll<HTMLMediaElement>('audio')) {
-    if (Number.isFinite(media.duration) && media.duration > 0) {
-      mediaDuration = Math.round(media.duration)
-    }
-    if (!media.paused && !media.ended && media.readyState >= 2) {
-      mediaPlaying = true
-      mediaElapsed = Math.floor(media.currentTime)
-      break
-    }
-  }
-  if (mediaPlaying && (state.playerRunning || state.barMatches || !state.barFound)) {
-    return { status: 'playing', elapsed: mediaElapsed, duration: mediaDuration }
-  }
-  if (state.playerRunning) {
-    const parsed = state.playerTimer ? parseClock(state.playerTimer) : null
-    const elapsed =
-      parsed && mediaDuration && parsed.countdown
-        ? Math.max(0, mediaDuration - parsed.seconds)
-        : parsed && !parsed.countdown
-          ? parsed.seconds
-          : null
-    return { status: 'playing', elapsed, duration: mediaDuration }
-  }
-  if (state.barMatches) {
-    return { status: 'paused', elapsed: null, duration: mediaDuration }
-  }
-  return { status: 'idle', elapsed: null, duration: mediaDuration }
+  return snapshot(confirmed ? 'unknown' : 'idle')
 }
 
 /** Public DOM only. Attempts fast same-track resume from the VK player bar. */
@@ -1495,7 +1681,10 @@ export async function resumeVKAudioPage(
   helpers: VKAudioHelpers,
 ): Promise<{ playing: boolean }> {
   const { normal, parseClock, readPlayerBar, applyVolume } = helpers
-  const target = { title: normal(expected.title), artist: normal(expected.artist) }
+  const target = confirmedPlayback?.identity ?? {
+    title: normal(expected.title),
+    artist: normal(expected.artist),
+  }
   const initial = readPlayerBar(target)
   if (initial.playerRunning) return { playing: true }
   if (!initial.barMatches || !initial.toggleButton) return { playing: false }

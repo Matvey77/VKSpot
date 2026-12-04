@@ -12,6 +12,7 @@ import type {
   VKExportProgress,
   VKExtractOptions,
   VKPlayTrackRequest,
+  VKStatus,
   Working,
 } from './types'
 
@@ -52,6 +53,8 @@ export type IpcInvokeMap = {
   reconcileMixed: { args: [id: string]; result: void }
   recoverPlaylist: { args: [id: string, playlistId: string]; result: void }
   openVK: { args: []; result: void }
+  checkVKConnection: { args: []; result: VKStatus }
+  openVKReports: { args: []; result: void }
   extractVK: { args: [options?: VKExtractOptions]; result: ImportPreview }
   cancelVKExtraction: { args: []; result: void }
   clearVK: { args: []; result: void }
