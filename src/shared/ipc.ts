@@ -6,6 +6,9 @@ import type {
   ProxyTestResult,
   Result,
   Settings,
+  SpotifyEmbedErrorEvent,
+  SpotifyPreviewResult,
+  VKAudioStateEvent,
   VKExportProgress,
   VKExtractOptions,
   VKPlayTrackRequest,
@@ -58,7 +61,9 @@ export type IpcInvokeMap = {
   playVKTrack: { args: [track: VKPlayTrackRequest]; result: { playing: boolean; error?: string } }
   pauseVKTrack: { args: []; result: { playing: boolean } }
   resumeVKTrack: { args: []; result: { playing: boolean } }
+  seekVKTrack: { args: [seconds: number]; result: { ok: boolean } }
   setVKVolume: { args: [volume: number]; result: { volume: number } }
+  loadSpotifyPreview: { args: [trackId: string]; result: SpotifyPreviewResult }
   testProxy: { args: [proxyUrl: string, target?: 'spotify' | 'vk']; result: ProxyTestResult }
 }
 
@@ -66,6 +71,9 @@ export type IpcEventMap = {
   change: []
   'vk-progress': [progress: VKExportProgress | null]
   'vk-audio-progress': [message: string]
+  'vk-audio-state': [state: VKAudioStateEvent]
+  'spotify-embed-error': [event: SpotifyEmbedErrorEvent]
+  'inspector-escape': []
 }
 
 export type Bridge = {
@@ -73,6 +81,9 @@ export type Bridge = {
   onChange(callback: () => void): () => void
   onVKProgress(callback: (progress: VKExportProgress | null) => void): () => void
   onVKAudioProgress(callback: (message: string) => void): () => void
+  onVKAudioState(callback: (state: VKAudioStateEvent) => void): () => void
+  onSpotifyEmbedError(callback: (event: SpotifyEmbedErrorEvent) => void): () => void
+  onInspectorEscape(callback: () => void): () => void
 } & {
   [K in keyof IpcInvokeMap]: (
     ...args: IpcInvokeMap[K]['args']

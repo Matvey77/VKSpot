@@ -5,7 +5,8 @@ import { configureSpotifyNetwork, configureVKNetwork, testProxy } from '../../pl
 import type { IpcHandler, IpcServices } from '../register'
 
 export function registerPlatformIpc(handler: IpcHandler, services: IpcServices): void {
-  const { main, store, spotify, jobs, changed, verifySpotifyProfile } = services
+  const { main, store, spotify, spotifyPreview, vkAudio, jobs, changed, verifySpotifyProfile } =
+    services
 
   handler('saveSettings', async (settings) => {
     const parsed = settingsSchema.parse(settings)
@@ -14,10 +15,12 @@ export function registerPlatformIpc(handler: IpcHandler, services: IpcServices):
     if (proxyChanged) {
       await configureSpotifyNetwork(parsed.spotifyProxy)
       spotify.invalidateAccess()
+      spotifyPreview.clearCache()
     }
     const vkProxyChanged =
       parsed.useProxyForVK !== previous.useProxyForVK || parsed.vkProxy !== previous.vkProxy
     if (vkProxyChanged) {
+      vkAudio.close()
       await configureVKNetwork(parsed.useProxyForVK, parsed.vkProxy)
     }
     store.setValue('preferences', parsed)

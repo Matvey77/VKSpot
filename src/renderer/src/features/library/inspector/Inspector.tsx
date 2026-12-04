@@ -22,6 +22,7 @@ import {
   Link2,
   ListPlus,
   Loader2,
+  Pause,
   RotateCcw,
   Rows2,
   Search,
@@ -37,7 +38,8 @@ import { draftsStore, isRowDraftModified } from '../../../state/drafts'
 import { DECISION_PATCHES } from '../review-decisions'
 import { CandidatesList } from './CandidatesList'
 import ManualSpotifyMatch from './ManualSpotifyMatch'
-import { SpotifyEmbedPlayer } from './SpotifyEmbedPlayer'
+import { SpotifyPreviewPlayer } from './SpotifyEmbedPlayer'
+import { useSpotifyPreview } from './useSpotifyPreview'
 import { useVKAudioPreview } from './useVKAudioPreview'
 import { VKOriginalCard } from './VKOriginalCard'
 import { WorkingCopyForm } from './WorkingCopyForm'
@@ -70,7 +72,10 @@ export function Inspector({
   onLink,
   onSearch,
   onExternal,
+  onOpenVK,
+  theme = 'light',
   vkToggleRef,
+  spotifyToggleRef,
   width,
   panelRef,
   layout = 'parallel',
@@ -94,7 +99,10 @@ export function Inspector({
   onLink: () => void
   onSearch: () => Promise<string | undefined>
   onExternal: (url: string) => void
+  onOpenVK?: () => void
+  theme?: 'light' | 'dark'
   vkToggleRef?: MutableRefObject<(() => void) | null>
+  spotifyToggleRef?: MutableRefObject<(() => void) | null>
   width?: number
   panelRef?: RefObject<HTMLElement | null>
   layout?: 'parallel' | 'sequential'
@@ -138,26 +146,31 @@ export function Inspector({
 
   const excluded = row.working.excluded
   const modified = useRowDraftModified(row)
-  const [playingSpotifyId, setPlayingSpotifyId] = useState<string | null>(null)
-  const [manualPreview, setManualPreview] = useState(false)
   const [manualOpen, setManualOpen] = useState(false)
 
   useEffect(() => {
     setStartingSearch(false)
     setSearchId(undefined)
-    setPlayingSpotifyId(null)
-    setManualPreview(false)
     setManualOpen(false)
   }, [row.id])
 
-  const vkAudio = useVKAudioPreview(row, () => {
-    setManualPreview(false)
-    setPlayingSpotifyId(null)
+  const vkAudioRef = useRef<(() => Promise<void>) | null>(null)
+  const spotifyPreview = useSpotifyPreview(row.id, () => {
+    void vkAudioRef.current?.()
   })
+  const vkAudio = useVKAudioPreview(row, () => {
+    spotifyPreview.stop()
+  })
+  vkAudioRef.current = vkAudio.stop
+
+  const chosenSpotifyId = row.working.spotify
+    ? spotifyTrackId(row.working.spotify.uri || row.working.spotify.url)
+    : null
 
   const toggleVKRef = useRef<() => void>(() => {})
   toggleVKRef.current = () => {
-    if (!busy && row.source.availability !== 'blocked') {
+    if (row.source.availability === 'blocked') return
+    if (!busy || vkAudio.playing || vkAudio.loading) {
       void vkAudio.toggle()
     }
   }
@@ -169,15 +182,32 @@ export function Inspector({
     }
   }, [vkToggleRef])
 
-  const handleToggleSpotify = (trackId: string) => {
-    setManualPreview(false)
-    void vkAudio.stop()
-    setPlayingSpotifyId((prev) => (prev === trackId ? null : trackId))
+  const toggleSpotifyRef = useRef<() => void>(() => {})
+  toggleSpotifyRef.current = () => {
+    if (busy && !spotifyPreview.active) return
+    if (spotifyPreview.active) {
+      spotifyPreview.toggle(spotifyPreview.active)
+      return
+    }
+    if (chosenSpotifyId) {
+      spotifyPreview.toggle({ slot: 'chosen', trackId: chosenSpotifyId })
+      return
+    }
+    const firstCandidateId = row.working.candidates
+      .map((candidate) => spotifyTrackId(candidate.uri || candidate.url))
+      .find((id): id is string => Boolean(id))
+    if (firstCandidateId) {
+      spotifyPreview.toggle({ slot: 'candidate', trackId: firstCandidateId })
+    }
   }
+  useEffect(() => {
+    if (!spotifyToggleRef) return
+    spotifyToggleRef.current = () => toggleSpotifyRef.current()
+    return () => {
+      spotifyToggleRef.current = null
+    }
+  }, [spotifyToggleRef])
 
-  const chosenSpotifyId = row.working.spotify
-    ? spotifyTrackId(row.working.spotify.uri || row.working.spotify.url)
-    : null
   const hasDecision =
     excluded ||
     row.working.destination !== 'unresolved' ||
@@ -191,11 +221,15 @@ export function Inspector({
       playing={vkAudio.playing}
       loading={vkAudio.loading}
       progress={vkAudio.progress}
+      elapsed={vkAudio.elapsed}
+      totalDuration={vkAudio.duration}
       error={vkAudio.error}
       volume={vkAudio.volume}
       onVolumeChange={vkAudio.setVolume}
       onToggleMute={vkAudio.toggleMute}
       onTogglePlay={() => void vkAudio.toggle()}
+      onSeek={(seconds) => void vkAudio.seek(seconds)}
+      onOpenVK={onOpenVK}
     />
   )
 
@@ -311,8 +345,8 @@ export function Inspector({
           disabled={busy || modified || excluded}
           aria-expanded={manualOpen}
           onClick={() => {
+            if (manualOpen && spotifyPreview.active?.slot === 'manual') spotifyPreview.stop()
             setManualOpen(!manualOpen)
-            setManualPreview(false)
           }}
         >
           <Link2 size={15} aria-hidden="true" />
@@ -333,14 +367,11 @@ export function Inspector({
         open={manualOpen}
         onClose={() => setManualOpen(false)}
         row={row}
+        theme={theme}
         disabled={busy || modified || excluded}
-        preview={manualPreview}
-        onPreviewChange={setManualPreview}
+        spotifyPreview={spotifyPreview}
         onPatch={onPatch}
-        onPreview={() => {
-          void vkAudio.stop()
-          setPlayingSpotifyId(null)
-        }}
+        onExternal={onExternal}
       />
       <div className="button-row inspector-action-row">
         <button type="button" disabled={busy} onClick={onLink}>
@@ -376,33 +407,59 @@ export function Inspector({
                 Использовать Spotify
               </button>
             )}
-            {chosenSpotifyId && (
-              <div className="chosen-match-audio-actions">
-                <button
-                  type="button"
-                  className={`audio-listen-button ${playingSpotifyId === chosenSpotifyId ? 'active' : ''}`}
-                  disabled={busy}
-                  onClick={() => handleToggleSpotify(chosenSpotifyId)}
-                >
-                  <Headphones size={14} aria-hidden="true" />
-                  <span>
-                    {playingSpotifyId === chosenSpotifyId ? 'Скрыть' : 'Слушать в Spotify'}
-                  </span>
-                </button>
-                <IconButton
-                  title="Открыть в браузере"
-                  onClick={() => onExternal(row.working.spotify!.url)}
-                >
-                  <ArrowRight size={14} aria-hidden="true" />
-                </IconButton>
-              </div>
-            )}
-            {chosenSpotifyId && playingSpotifyId === chosenSpotifyId && (
-              <SpotifyEmbedPlayer
-                trackId={chosenSpotifyId}
-                title={`Spotify: ${row.working.spotify.title}`}
-              />
-            )}
+            {chosenSpotifyId &&
+              (() => {
+                const isChosenActive = spotifyPreview.isActive('chosen', chosenSpotifyId)
+                const isChosenLoading = isChosenActive && spotifyPreview.mode === 'loading'
+                const isChosenPlaying = isChosenActive && spotifyPreview.playing
+                return (
+                  <>
+                    <div className="chosen-match-audio-actions">
+                      <button
+                        type="button"
+                        className={`audio-listen-button ${isChosenPlaying ? 'playing' : isChosenActive ? 'active' : ''}`}
+                        disabled={busy && !isChosenActive}
+                        aria-pressed={isChosenActive}
+                        onClick={() =>
+                          spotifyPreview.toggle({ slot: 'chosen', trackId: chosenSpotifyId })
+                        }
+                      >
+                        {isChosenLoading ? (
+                          <Loader2 size={14} className="spinning" aria-hidden="true" />
+                        ) : isChosenPlaying ? (
+                          <Pause size={14} aria-hidden="true" />
+                        ) : (
+                          <Headphones size={14} aria-hidden="true" />
+                        )}
+                        <span>
+                          {isChosenLoading
+                            ? 'Загрузка…'
+                            : isChosenPlaying
+                              ? 'Пауза'
+                              : isChosenActive
+                                ? 'Скрыть'
+                                : 'Слушать в Spotify'}
+                        </span>
+                      </button>
+                      <IconButton
+                        title="Открыть в браузере"
+                        onClick={() => onExternal(row.working.spotify!.url)}
+                      >
+                        <ArrowRight size={14} aria-hidden="true" />
+                      </IconButton>
+                    </div>
+                    {isChosenActive && (
+                      <SpotifyPreviewPlayer
+                        trackId={chosenSpotifyId}
+                        title={`Spotify: ${row.working.spotify!.title}`}
+                        theme={theme}
+                        preview={spotifyPreview}
+                        onOpenExternal={() => onExternal(row.working.spotify!.url)}
+                      />
+                    )}
+                  </>
+                )
+              })()}
           </div>
         </div>
       )}
@@ -433,11 +490,12 @@ export function Inspector({
       <CandidatesList
         row={row}
         matchingRules={matchingRules}
+        theme={theme}
         busy={busy}
         modified={modified}
         searching={searching}
-        playingSpotifyId={playingSpotifyId}
-        onToggleSpotify={handleToggleSpotify}
+        spotifyPreview={spotifyPreview}
+        onToggleSpotify={spotifyPreview.toggle}
         onSelectCandidate={(candidate) =>
           onQuickDecision({ spotify: candidate, destination: 'spotify' }, { advance: true })
         }
@@ -589,6 +647,9 @@ export function Inspector({
             <kbd>Пробел</kbd> слушать VK
           </span>
           <span>
+            <kbd>Shift+Пробел</kbd> превью Spotify
+          </span>
+          <span>
             <kbd>Ctrl+Z</kbd> отмена
           </span>
           <span>
@@ -598,23 +659,15 @@ export function Inspector({
       )}
 
       <div className="inspector-scroll-area">
-        {layout === 'parallel' ? (
-          <div className="inspector-columns">
-            <div className="inspector-column inspector-column-vk">
-              <section className="inspector-section">{vkOriginalSection}</section>
-              <section className="inspector-section">{vkWorkSection}</section>
-            </div>
-            <div className="inspector-column inspector-column-spotify">
-              <section className="inspector-section">{spotifyMatchSection}</section>
-            </div>
-          </div>
-        ) : (
-          <div className="inspector-sequential">
+        <div className="inspector-columns">
+          <div className="inspector-column inspector-column-vk">
             <section className="inspector-section">{vkOriginalSection}</section>
-            <section className="inspector-section">{spotifyMatchSection}</section>
             <section className="inspector-section">{vkWorkSection}</section>
           </div>
-        )}
+          <div className="inspector-column inspector-column-spotify">
+            <section className="inspector-section">{spotifyMatchSection}</section>
+          </div>
+        </div>
       </div>
     </aside>
   )

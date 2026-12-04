@@ -69,6 +69,7 @@ export interface LibraryViewProps {
   onSelectedChange: React.Dispatch<React.SetStateAction<Set<string>>>
   onImportFile: () => void
   onOpenVK: () => void
+  onOpenVKWindow?: () => void
   onTransferClick: () => void
   onUndo: () => void
   onOpenSpotifyPanel: (jobId?: string) => void
@@ -103,6 +104,7 @@ export function LibraryView({
   onSelectedChange,
   onImportFile,
   onOpenVK,
+  onOpenVKWindow,
   onTransferClick,
   onUndo,
   onOpenSpotifyPanel,
@@ -122,6 +124,7 @@ export function LibraryView({
   const [autoAdvance, setAutoAdvance] = useState(readAutoAdvance)
   const [showShortcuts, setShowShortcuts] = useState(false)
   const vkToggleRef = useRef<(() => void) | null>(null)
+  const spotifyToggleRef = useRef<(() => void) | null>(null)
   const lastFocusedIndexRef = useRef(-1)
 
   useEffect(() => {
@@ -447,10 +450,15 @@ export function LibraryView({
       }
       return
     }
-    if (event.code === 'Space' && !event.shiftKey) {
-      if (!isInteractiveSpaceTarget(event.target) && focused.source.availability !== 'blocked') {
-        event.preventDefault()
-        vkToggleRef.current?.()
+    if (event.code === 'Space') {
+      if (!isInteractiveSpaceTarget(event.target)) {
+        if (event.shiftKey) {
+          event.preventDefault()
+          spotifyToggleRef.current?.()
+        } else if (focused.source.availability !== 'blocked') {
+          event.preventDefault()
+          vkToggleRef.current?.()
+        }
       }
     }
   }
@@ -649,7 +657,10 @@ export function LibraryView({
                   onLink={() => void onLinkFile(focused.id)}
                   onSearch={() => onSearch([focused.id])}
                   onExternal={onOpenExternal}
+                  onOpenVK={onOpenVKWindow ?? onOpenVK}
+                  theme={data.settings.theme}
                   vkToggleRef={vkToggleRef}
+                  spotifyToggleRef={spotifyToggleRef}
                   width={inspector.width}
                   panelRef={inspector.panel}
                   layout={inspector.layout}

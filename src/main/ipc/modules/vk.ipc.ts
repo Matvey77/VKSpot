@@ -20,6 +20,10 @@ export function registerVkIpc(handler: IpcHandler, services: IpcServices): void 
   handler('pauseVKTrack', async () => await vkAudio.pause())
   handler('resumeVKTrack', async () => await vkAudio.resume())
   handler(
+    'seekVKTrack',
+    async (seconds) => await vkAudio.seek(z.number().finite().nonnegative().parse(seconds)),
+  )
+  handler(
     'setVKVolume',
     async (volume) => await vkAudio.setVolume(z.number().finite().min(0).max(100).parse(volume)),
   )

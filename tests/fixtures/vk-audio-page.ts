@@ -139,6 +139,13 @@ export function currentVKAudioPage(
     missing?: boolean
     blocked?: boolean
     hideSearch?: boolean
+    countdown?: boolean
+    hourLong?: boolean
+    adBannerText?: string
+    adMs?: number
+    seekSlider?: boolean
+    showAllBlock?: boolean
+    autoAdvanceMs?: number
   } = {},
 ): string {
   const config = {
@@ -147,6 +154,13 @@ export function currentVKAudioPage(
     missing: false,
     blocked: false,
     hideSearch: false,
+    countdown: false,
+    hourLong: false,
+    adBannerText: '',
+    adMs: 0,
+    seekSlider: false,
+    showAllBlock: false,
+    autoAdvanceMs: 0,
     ...options,
   }
   return `<!doctype html><meta charset="utf-8"><style>
@@ -183,6 +197,11 @@ export function currentVKAudioPage(
     <a id="bar-title" href="/audio-42_0"></a>
     <a id="bar-artist" href="/artist/0"></a>
     <span id="bar-timer"></span>
+    ${
+      config.seekSlider
+        ? `<div role="slider" id="vk-seek-slider" aria-label="Позиция" aria-valuemin="0" aria-valuemax="223" aria-valuenow="0" style="width:260px;height:12px"></div>`
+        : ''
+    }
     <div role="presentation" style="display:flex;align-items:center;gap:6px">
       <button type="button" id="vk-mute-btn">Выключить звук</button>
       <div role="slider" id="vk-volume-slider" aria-valuemin="0" aria-valuemax="1" aria-valuenow="75" style="width:100px;height:16px"></div>
@@ -216,10 +235,19 @@ export function currentVKAudioPage(
     window.__headerSearchTouched = false;
     window.__vkVolume = 75;
     window.__vkMuted = false;
-    let activeKey = null, playing = false, elapsed = 0, timer = null, context = null;
+    window.__seekTouched = false;
+    window.__resumedCount = 0;
+    window.__autoAdvanced = false;
+    let activeKey = null, playing = false, elapsed = 0, timer = null, adTimer = null, advanceTimer = null, context = null;
+    let inAd = false, autoSwitched = false, expandedAll = false;
     let loadedLimit = 100, currentQuery = '';
     const vkMuteBtn = document.querySelector('#vk-mute-btn');
     const vkVolSlider = document.querySelector('#vk-volume-slider');
+    const vkSeekSlider = document.querySelector('#vk-seek-slider');
+    if (vkSeekSlider) {
+      vkSeekSlider.addEventListener('pointerdown', () => { window.__seekTouched = true; });
+      vkSeekSlider.addEventListener('mousedown', () => { window.__seekTouched = true; });
+    }
     if (vkMuteBtn) {
       vkMuteBtn.onclick = () => {
         window.__vkMuted = !window.__vkMuted;
@@ -240,6 +268,24 @@ export function currentVKAudioPage(
     const recentTap = document.querySelector('#recent-tap');
     if (recentTap) recentTap.onclick = () => { window.__recentClicked++; };
 
+    function formatClock(sec) {
+      const s = Math.max(0, Math.floor(sec));
+      if (config.hourLong) {
+        const base = 3735 + s;
+        const h = Math.floor(base / 3600);
+        const m = Math.floor((base % 3600) / 60);
+        const r = base % 60;
+        return h + ':' + String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+      }
+      if (config.countdown) {
+        const rem = Math.max(1, 223 - s);
+        const m = Math.floor(rem / 60);
+        const r = rem % 60;
+        return '-' + m + ':' + String(r).padStart(2, '0');
+      }
+      return '0:' + String(s).padStart(2, '0');
+    }
+
     function makeTrack(index, isTarget) {
       return {
         key: (isTarget ? 'personal:' : 'song:') + index,
@@ -247,15 +293,32 @@ export function currentVKAudioPage(
         titleMain: isTarget ? 'Original' : 'Song ' + index,
         titleSub: isTarget ? '(Live)' : '',
         artist: isTarget ? 'Synthetic Artist' : 'Fixture Artist',
-        duration: '3:43',
+        duration: config.hourLong ? '1:02:15' : '3:43',
         blocked: isTarget && config.blocked,
       };
     }
 
     function stopAudio() {
       playing = false;
+      inAd = false;
       clearInterval(timer);
+      clearTimeout(adTimer);
+      clearTimeout(advanceTimer);
       if (context) context.suspend();
+      renderAll();
+    }
+
+    function startTicker() {
+      clearInterval(timer);
+      timer = setInterval(() => { elapsed++; renderAll(); }, 250);
+    }
+
+    function resumeCurrent() {
+      if (!activeKey || playing) return;
+      playing = true;
+      window.__resumedCount++;
+      if (context) context.resume();
+      startTicker();
       renderAll();
     }
 
@@ -263,6 +326,7 @@ export function currentVKAudioPage(
       if (onGlobal) { window.__globalClicked++; return; }
       if (activeKey === item.key && playing) { stopAudio(); return; }
       activeKey = item.key;
+      autoSwitched = false;
       playing = true;
       elapsed = 0;
       window.__personalClicked.push(item.id);
@@ -275,13 +339,33 @@ export function currentVKAudioPage(
       } else {
         context.resume();
       }
-      clearInterval(timer);
-      timer = setInterval(() => { elapsed++; renderAll(); }, 250);
+      if (config.adBannerText && config.adMs > 0) {
+        inAd = true;
+        clearTimeout(adTimer);
+        adTimer = setTimeout(() => {
+          inAd = false;
+          elapsed = 0;
+          renderAll();
+        }, config.adMs);
+      } else {
+        inAd = false;
+      }
+      if (config.autoAdvanceMs > 0) {
+        clearTimeout(advanceTimer);
+        advanceTimer = setTimeout(() => {
+          autoSwitched = true;
+          window.__autoAdvanced = true;
+          activeKey = 'song:0';
+          elapsed = 0;
+          renderAll();
+        }, config.autoAdvanceMs);
+      }
+      startTicker();
       renderAll();
     }
 
     function buildRow(item, onGlobal) {
-      const active = activeKey === item.key;
+      const active = activeKey === item.key && !inAd;
       const row = document.createElement('div');
       row.className = 'row';
       row.setAttribute('data-audio-id', item.id);
@@ -300,7 +384,7 @@ export function currentVKAudioPage(
           '<div><div><span><span><a href="/audio-' + item.id + '">' + item.titleMain + ' <span>' + item.titleSub + '</span></a></span></span></div><div><svg aria-hidden="true"></svg></div></div>' +
           '<div><span><a href="/artist/1">' + item.artist + '</a></span></div>' +
         '</div></div>' +
-        '<div><div><div><span>' + (active ? '0:' + String(elapsed).padStart(2, '0') : item.duration) + '</span></div></div>' +
+        '<div><div><div><span>' + (active ? formatClock(elapsed) : item.duration) + '</span></div></div>' +
         (active ? '<div role="slider"></div>' : '') + '</div>';
       row.append(tap, host);
       return row;
@@ -313,16 +397,26 @@ export function currentVKAudioPage(
       const barTitle = document.querySelector('#bar-title');
       const barArtist = document.querySelector('#bar-artist');
       const barTimer = document.querySelector('#bar-timer');
-      if (activeKey) {
+      if (inAd) {
+        miniInfo.textContent = config.adBannerText;
+        barTitle.textContent = config.adBannerText;
+        barArtist.textContent = 'Спонсор';
+        barTimer.textContent = '0:05';
+      } else if (autoSwitched) {
+        miniInfo.textContent = 'Fixture Artist — Song 0';
+        barTitle.textContent = 'Song 0';
+        barArtist.textContent = 'Fixture Artist';
+        barTimer.textContent = '0:01';
+      } else if (activeKey) {
         miniInfo.textContent = 'Synthetic Artist — Original (Live)';
         barTitle.textContent = 'Original (Live)';
         barArtist.textContent = 'Synthetic Artist';
-        barTimer.textContent = '0:' + String(elapsed).padStart(2, '0');
+        barTimer.textContent = formatClock(elapsed);
       }
       miniToggle.textContent = playing ? 'Приостановить' : 'Воспроизвести';
       barToggle.textContent = playing ? 'Пауза' : 'Слушать';
-      miniToggle.onclick = () => { if (playing) stopAudio(); };
-      barToggle.onclick = () => { if (playing) stopAudio(); };
+      miniToggle.onclick = () => { if (playing) stopAudio(); else if (activeKey) resumeCurrent(); };
+      barToggle.onclick = () => { if (playing) stopAudio(); else if (activeKey) resumeCurrent(); };
     }
 
     function renderList() {
@@ -348,10 +442,28 @@ export function currentVKAudioPage(
       searchBox.replaceChildren();
       const q = currentQuery.toLowerCase();
       const matchesTarget = !config.missing && ('synthetic artist original (live)'.includes(q) || q.includes('original'));
+      if (config.showAllBlock && expandedAll) {
+        const listWrap = document.createElement('div');
+        listWrap.setAttribute('data-testid', 'MusicTracksList');
+        if (matchesTarget) listWrap.append(buildRow(makeTrack(config.targetIndex, true), false));
+        searchBox.append(listWrap);
+        return;
+      }
       if (matchesTarget) {
         const mySec = document.createElement('section');
-        mySec.innerHTML = '<div role="heading">Мои треки</div>';
-        mySec.append(buildRow(makeTrack(config.targetIndex, true), false));
+        mySec.innerHTML = '<div role="heading">Мои треки <a href="https://vk.ru/audios42?section=all&block=my_audios" id="show-all-my">Показать все</a></div>';
+        const showAllLink = mySec.querySelector('#show-all-my');
+        if (config.showAllBlock) {
+          mySec.append(buildRow(makeTrack(0, false), false));
+          showAllLink.onclick = (e) => {
+            e.preventDefault();
+            expandedAll = true;
+            history.replaceState(null, '', 'https://vk.ru/audios42?q=' + encodeURIComponent(currentQuery) + '&section=all&block=my_audios');
+            renderAll();
+          };
+        } else {
+          mySec.append(buildRow(makeTrack(config.targetIndex, true), false));
+        }
         searchBox.append(mySec);
       }
       const allSec = document.createElement('section');
@@ -378,6 +490,7 @@ export function currentVKAudioPage(
     const clearBtn = document.querySelector('#music-clear-btn');
     if (searchBtn && input) {
       searchBtn.onclick = () => {
+        expandedAll = false;
         currentQuery = input.value.trim();
         history.replaceState(null, '', 'https://vk.ru/audios42?q=' + encodeURIComponent(currentQuery) + '&section=all');
         renderAll();
@@ -385,6 +498,7 @@ export function currentVKAudioPage(
     }
     if (clearBtn && input) {
       clearBtn.onclick = () => {
+        expandedAll = false;
         input.value = '';
         currentQuery = '';
         history.replaceState(null, '', 'https://vk.ru/audios42?section=all');

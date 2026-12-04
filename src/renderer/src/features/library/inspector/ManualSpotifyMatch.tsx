@@ -1,29 +1,30 @@
 import { useId, useState } from 'react'
-import { Headphones } from 'lucide-react'
+import { Headphones, Loader2 } from 'lucide-react'
 import { manualSpotifyTrack, parseSpotifyTrackLink } from '../../../../../core/spotify-link'
 import { formatDuration } from '../../../../../core/library'
 import { humanizeError } from '../../../../../shared/ru'
 import type { TrackRow, Working } from '../../../../../shared/types'
-import { SpotifyEmbedPlayer } from './SpotifyEmbedPlayer'
+import { SpotifyPreviewPlayer } from './SpotifyEmbedPlayer'
+import type { SpotifyPreviewController } from './useSpotifyPreview'
 
 export default function ManualSpotifyMatch({
   open,
   onClose,
   row,
+  theme,
   disabled,
-  preview,
-  onPreviewChange: setPreview,
+  spotifyPreview,
   onPatch,
-  onPreview,
+  onExternal,
 }: {
   open: boolean
   onClose: () => void
   row: TrackRow
+  theme: 'light' | 'dark'
   disabled: boolean
-  preview: boolean
-  onPreviewChange: (preview: boolean) => void
+  spotifyPreview: SpotifyPreviewController
   onPatch: (patch: Partial<Working>) => Promise<boolean>
-  onPreview: () => void
+  onExternal: (url: string) => void
 }) {
   const errorId = useId()
   const [link, setLink] = useState('')
@@ -37,6 +38,8 @@ export default function ManualSpotifyMatch({
   const [error, setError] = useState('')
   const track = parseSpotifyTrackLink(link)
   const locked = disabled || saving
+  const isManualPreviewActive = Boolean(track && spotifyPreview.isActive('manual', track.id))
+  const isManualLoading = isManualPreviewActive && spotifyPreview.mode === 'loading'
 
   if (!open) return null
 
@@ -58,7 +61,7 @@ export default function ManualSpotifyMatch({
                 reviewDeferred: false,
               })
             ) {
-              setPreview(false)
+              if (spotifyPreview.active?.slot === 'manual') spotifyPreview.stop()
               onClose()
             } else
               setError('Привязка не сохранена. Проверь сообщение приложения и повтори попытку.')
@@ -85,27 +88,38 @@ export default function ManualSpotifyMatch({
             onChange={(event) => {
               setLink(event.target.value)
               setError('')
-              setPreview(false)
+              if (spotifyPreview.active?.slot === 'manual') spotifyPreview.stop()
             }}
           />
         </label>
         <button
           type="button"
           disabled={!track || locked}
+          aria-pressed={isManualPreviewActive}
           onClick={() => {
-            if (!preview) onPreview()
-            setPreview(!preview)
+            if (!track) return
+            spotifyPreview.toggle({ slot: 'manual', trackId: track.id })
           }}
         >
-          <Headphones size={14} aria-hidden="true" />
-          {preview ? 'Скрыть плеер' : 'Проверить в плеере Spotify'}
+          {isManualLoading ? (
+            <Loader2 size={14} className="spinning" aria-hidden="true" />
+          ) : (
+            <Headphones size={14} aria-hidden="true" />
+          )}
+          {isManualLoading
+            ? 'Загрузка…'
+            : isManualPreviewActive
+              ? 'Скрыть плеер'
+              : 'Проверить в плеере Spotify'}
         </button>
-        {preview && track && (
-          <SpotifyEmbedPlayer
+        {isManualPreviewActive && track && (
+          <SpotifyPreviewPlayer
             trackId={track.id}
             title="Проверка трека Spotify по ссылке"
+            theme={theme}
+            preview={spotifyPreview}
             className="manual-spotify-player"
-            bare
+            onOpenExternal={() => onExternal(track.url)}
           />
         )}
         <p className="helper-text">

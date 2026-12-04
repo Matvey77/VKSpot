@@ -60,10 +60,15 @@ const bridge: Bridge = {
   playVKTrack: (track) => invoke('playVKTrack', track),
   pauseVKTrack: () => invoke('pauseVKTrack'),
   resumeVKTrack: () => invoke('resumeVKTrack'),
+  seekVKTrack: (seconds) => invoke('seekVKTrack', seconds),
   setVKVolume: (volume) => invoke('setVKVolume', volume),
+  loadSpotifyPreview: (trackId) => invoke('loadSpotifyPreview', trackId),
   testProxy: (url, target) => invoke('testProxy', url, target),
   onChange: (callback) => subscribe('change', callback),
   onVKProgress: (callback) => subscribe('vk-progress', callback),
   onVKAudioProgress: (callback) => subscribe('vk-audio-progress', callback),
+  onVKAudioState: (callback) => subscribe('vk-audio-state', callback),
+  onSpotifyEmbedError: (callback) => subscribe('spotify-embed-error', callback),
+  onInspectorEscape: (callback) => subscribe('inspector-escape', callback),
 }
 contextBridge.exposeInMainWorld('vkspot', bridge)

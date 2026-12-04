@@ -2,6 +2,7 @@ import type { BrowserWindow } from 'electron'
 import { Jobs } from '../jobs/runner'
 import { Spotify } from '../integrations/spotify/api'
 import { SpotifyBrowser } from '../integrations/spotify/browser'
+import { SpotifyPreviewService } from '../integrations/spotify/preview'
 import { Store } from '../storage'
 import { VKAudioPlayer } from '../integrations/vk/audio'
 import { VKSessionManager } from '../integrations/vk/session'
@@ -18,6 +19,7 @@ export type IpcServices = {
   spotify: Spotify
   jobs: Jobs
   spotifyBrowser: SpotifyBrowser
+  spotifyPreview: SpotifyPreviewService
   vkAudio: VKAudioPlayer
   vkSession: VKSessionManager
   dataPath: string

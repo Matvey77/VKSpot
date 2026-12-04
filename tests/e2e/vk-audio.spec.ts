@@ -606,3 +606,157 @@ test('inspector VK volume slider persists across tracks, updates VK DOM volume, 
   await expect(slider).toHaveValue('35')
   await expect(inspector.locator('.audio-volume-value')).toHaveText('35%')
 })
+
+test('countdown timer, hour-long duration, and adjacent seek bar protection for volume work reliably', async () => {
+  await fixture(
+    {},
+    currentVKAudioPage({ total: 20, targetIndex: 5, countdown: true, seekSlider: true }),
+  )
+  const page = await app.firstWindow()
+  expect(
+    await page.evaluate(() =>
+      window.vkspot.playVKTrack({
+        artist: 'Synthetic Artist',
+        title: 'Original (Live)',
+        duration: 223,
+        position: 6,
+        volume: 40,
+      }),
+    ),
+  ).toMatchObject({ ok: true, value: { playing: true } })
+
+  const state = await app.evaluate(async ({ webContents }) => {
+    const view = webContents
+      .getAllWebContents()
+      .find((item) => item.getURL().startsWith('https://vk.ru/audios42'))!
+    return view.executeJavaScript('({ vol: window.__vkVolume, seekTouched: window.__seekTouched })')
+  })
+  expect(state.seekTouched).toBe(false)
+  expect(Math.abs(state.vol - 40)).toBeLessThanOrEqual(1)
+  await page.evaluate(() => window.vkspot.pauseVKTrack())
+
+  await fixture({}, currentVKAudioPage({ total: 20, targetIndex: 5, hourLong: true }))
+  await app.evaluate(async ({ webContents }) => {
+    const view = webContents
+      .getAllWebContents()
+      .find((item) => item.getURL().startsWith('https://vk.ru/audios42'))!
+    await view.loadURL('https://vk.ru/audios42?section=all')
+  })
+  expect(
+    await page.evaluate(() =>
+      window.vkspot.playVKTrack({
+        artist: 'Synthetic Artist',
+        title: 'Original (Live)',
+        duration: 3735,
+        position: 6,
+      }),
+    ),
+  ).toMatchObject({ ok: true, value: { playing: true } })
+  await page.evaluate(() => window.vkspot.pauseVKTrack())
+})
+
+test('non-standard ad banner text waits out pre-roll and "Показать все" block=my_audios resolves deep track', async () => {
+  await fixture(
+    {},
+    currentVKAudioPage({ total: 20, targetIndex: 5, adBannerText: 'Реклама · 0:15', adMs: 1200 }),
+  )
+  const page = await app.firstWindow()
+  expect(
+    await page.evaluate(() =>
+      window.vkspot.playVKTrack({
+        artist: 'Synthetic Artist',
+        title: 'Original (Live)',
+        duration: 223,
+        position: 6,
+      }),
+    ),
+  ).toMatchObject({ ok: true, value: { playing: true } })
+  await page.evaluate(() => window.vkspot.pauseVKTrack())
+
+  const showAllHtml = currentVKAudioPage({ total: 800, targetIndex: 705, showAllBlock: true })
+  await fixture({}, showAllHtml)
+  await app.evaluate(async ({ webContents }) => {
+    const view = webContents
+      .getAllWebContents()
+      .find((item) => item.getURL().startsWith('https://vk.ru/audios42'))!
+    await view.loadURL('https://vk.ru/audios42?section=all')
+  })
+  expect(
+    await page.evaluate(() =>
+      window.vkspot.playVKTrack({
+        artist: 'Synthetic Artist',
+        title: 'Original (Live)',
+        duration: 223,
+        position: 706,
+      }),
+    ),
+  ).toMatchObject({ ok: true, value: { playing: true } })
+  const viewStats = await app.evaluate(async ({ webContents }) => {
+    const view = webContents
+      .getAllWebContents()
+      .find((item) => item.getURL().startsWith('https://vk.ru/audios42'))!
+    return view.executeJavaScript(
+      '({ personal: window.__personalClicked, global: window.__globalClicked })',
+    )
+  })
+  expect(viewStats).toEqual({ personal: ['42_706'], global: 0 })
+  await page.evaluate(() => window.vkspot.pauseVKTrack())
+})
+
+test('fast same-track resume avoids re-search and playlist auto-advance stops VK and resets inspector UI', async () => {
+  const html = currentVKAudioPage({ total: 20, targetIndex: 5, autoAdvanceMs: 1200 })
+  const landing = '<a role="tab" href="https://vk.ru/audios42?section=all">Моя музыка</a>'
+  await fixture({}, html, landing)
+  const page = await app.firstWindow()
+  await page.evaluate(() =>
+    window.vkspot.importCollection({
+      name: 'VK monitor fixture',
+      origin: 'Synthetic',
+      completeness: { expected: 1, status: 'verified-count', message: 'Test only' },
+      tracks: [{ artist: 'Synthetic Artist', title: 'Original (Live)', duration: 223 }],
+    } as never),
+  )
+  await openLibrary(page)
+  await page.getByRole('row', { name: 'Запись 1: Original (Live)', exact: true }).click()
+  const inspector = page.locator('.inspector')
+
+  await inspector.getByRole('button', { name: 'Слушать оригинал VK', exact: true }).click()
+  await expect(inspector.getByRole('button', { name: 'Пауза VK', exact: true })).toBeVisible({
+    timeout: 20000,
+  })
+  // After autoAdvanceMs, the monitor detects VK switched to Song 0 and automatically pauses & resets UI.
+  await expect(
+    inspector.getByRole('button', { name: 'Слушать оригинал VK', exact: true }),
+  ).toBeVisible({ timeout: 10000 })
+
+  // Now test fast resume without autoAdvance.
+  await fixture({}, currentVKAudioPage({ total: 20, targetIndex: 5 }))
+  await app.evaluate(async ({ webContents }) => {
+    const view = webContents
+      .getAllWebContents()
+      .find((item) => item.getURL().startsWith('https://vk.ru/audios42'))!
+    await view.loadURL('https://vk.ru/audios42?section=all')
+  })
+  await inspector.getByRole('button', { name: 'Слушать оригинал VK', exact: true }).click()
+  await expect(inspector.getByRole('button', { name: 'Пауза VK', exact: true })).toBeVisible({
+    timeout: 20000,
+  })
+  await inspector.getByRole('button', { name: 'Пауза VK', exact: true }).click()
+  await expect(
+    inspector.getByRole('button', { name: 'Слушать оригинал VK', exact: true }),
+  ).toBeVisible()
+  await inspector.getByRole('button', { name: 'Слушать оригинал VK', exact: true }).click()
+  await expect(inspector.getByRole('button', { name: 'Пауза VK', exact: true })).toBeVisible({
+    timeout: 20000,
+  })
+  const resumeState = await app.evaluate(async ({ webContents }) => {
+    const view = webContents
+      .getAllWebContents()
+      .find((item) => item.getURL().startsWith('https://vk.ru/audios42'))!
+    return view.executeJavaScript(
+      '({ resumed: window.__resumedCount, clicks: window.__personalClicked.length })',
+    )
+  })
+  expect(resumeState).toEqual({ resumed: 1, clicks: 1 })
+  await inspector.getByRole('button', { name: 'Пауза VK', exact: true }).click()
+})

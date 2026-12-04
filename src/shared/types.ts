@@ -200,5 +200,30 @@ export type VKPlayTrackRequest = {
   volume?: number
 }
 
+export type VKAudioStateEvent = {
+  status: 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'error'
+  trackKey?: string | null
+  elapsed?: number | null
+  duration?: number | null
+  advertising?: boolean
+  message?: string
+  error?: string
+}
+
+export type SpotifyPreviewResult =
+  | { kind: 'audio'; mimeType: string; bytes: Uint8Array }
+  | { kind: 'embed-only'; reason: string }
+  | {
+      kind: 'error'
+      errorKind: 'network' | 'geo' | 'rate-limit' | 'unavailable' | 'timeout'
+      message: string
+    }
+
+export type SpotifyEmbedErrorEvent = {
+  trackId: string
+  errorKind: 'network' | 'geo' | 'rate-limit' | 'unavailable' | 'timeout'
+  message: string
+}
+
 export type ProxyTestResult =
   { ok: true; latencyMs: number; status: number } | { ok: false; error: string }

@@ -1,11 +1,19 @@
 import { BrowserWindow } from 'electron'
 import { humanizeNetworkError } from '../../../shared/ru'
+import type { VKAudioStateEvent } from '../../../shared/types'
 import {
+  createVKAudioHelpers,
+  inspectVKPlaybackState,
   isVKSignInPage,
   playVKLibraryTrack,
   readVKLibraryLink,
+  resumeVKAudioPage,
+  seekVKAudioPage,
   setVKAudioVolume,
   stopVKAudioPage,
+  type VKAudioHelpers,
+  type VKAudioVolumeResult,
+  type VKPlaybackInspection,
 } from './audio-page'
 import { ensureVKSessionPolicy } from './vk-session-policy'
 
@@ -31,9 +39,26 @@ export function vkLibraryURL(address: string | null | undefined): string | null 
     )
       return null
     if (!/^\/audios-?\d+\/?$/.test(url.pathname)) return null
-    return `${url.origin}${url.pathname}?section=all`
+    const cleanPath = url.pathname.replace(/\/+$/, '')
+    return `${url.origin}${cleanPath}?section=all`
   } catch {
     return null
+  }
+}
+
+export function isExactVKLibraryURL(address: string | null | undefined): boolean {
+  const canonical = vkLibraryURL(address)
+  if (!canonical) return false
+  try {
+    const url = new URL(address ?? '')
+    if (url.pathname.endsWith('/') && url.pathname.length > 1) return false
+    return (
+      url.searchParams.get('section') === 'all' &&
+      !url.searchParams.has('q') &&
+      !url.searchParams.has('block')
+    )
+  } catch {
+    return false
   }
 }
 
@@ -41,11 +66,13 @@ export class VKAudioPlayer {
   private view: BrowserWindow | null = null
   private playing = false
   private currentKey: string | null = null
+  private resolvedLibraryURL: string | null = null
   private revision = 0
   private pending: Promise<VKAudioResult> = Promise.resolve({ playing: false })
   private lastTrack: VKAudioTrack | undefined
   private startingRevision: number | undefined
   private cancellation: AbortController | undefined
+  private monitorTimer: ReturnType<typeof setInterval> | undefined
   private volume = 80
   private readonly viewAbort = new WeakMap<BrowserWindow, AbortController>()
   private readonly world = 1003
@@ -54,7 +81,100 @@ export class VKAudioPlayer {
     private host: () => BrowserWindow,
     private personalLibrary: () => string | null = () => null,
     private progress: (message: string) => void = () => {},
+    private onState: (state: VKAudioStateEvent) => void = () => {},
   ) {}
+
+  private serializeWithHelpers<A>(
+    fn: (arg: A, helpers: VKAudioHelpers) => unknown,
+    arg: A,
+  ): string {
+    return `(${fn.toString()})(${JSON.stringify(arg)}, (${createVKAudioHelpers.toString()})(${setVKAudioVolume.toString()}))`
+  }
+
+  private stopMonitor(): void {
+    if (this.monitorTimer !== undefined) {
+      clearInterval(this.monitorTimer)
+      this.monitorTimer = undefined
+    }
+  }
+
+  private startMonitor(
+    view: BrowserWindow,
+    track: VKAudioTrack,
+    key: string,
+    revision: number,
+  ): void {
+    this.stopMonitor()
+    let polling = false
+    let nonPlayingStreak = 0
+    this.monitorTimer = setInterval(async () => {
+      if (
+        polling ||
+        !this.playing ||
+        this.revision !== revision ||
+        this.view !== view ||
+        view.webContents.isDestroyed()
+      ) {
+        return
+      }
+      polling = true
+      try {
+        const state = await this.execute<VKPlaybackInspection | undefined>(
+          view,
+          this.serializeWithHelpers(inspectVKPlaybackState, {
+            artist: track.artist,
+            title: track.title,
+            duration: track.duration,
+          }),
+          { timeoutMs: 2500 },
+        )
+        if (!state || !this.playing || this.revision !== revision || this.view !== view) return
+        if (state.status === 'other-track') {
+          this.stopMonitor()
+          this.playing = false
+          if (!view.webContents.isDestroyed()) view.webContents.setAudioMuted(true)
+          await this.stopPage(view)
+          this.onState({ status: 'ended', trackKey: key })
+          return
+        }
+        if (state.status === 'playing') {
+          nonPlayingStreak = 0
+          this.onState({
+            status: 'playing',
+            trackKey: key,
+            elapsed: state.elapsed,
+            duration: state.duration ?? track.duration ?? null,
+          })
+          return
+        }
+        if (state.status === 'advertising') {
+          nonPlayingStreak = 0
+          this.onState({ status: 'playing', trackKey: key, advertising: true })
+          return
+        }
+        if (state.status === 'paused' || state.status === 'idle') {
+          nonPlayingStreak += 1
+          const stillAudible =
+            typeof view.webContents.isCurrentlyAudible === 'function' &&
+            view.webContents.isCurrentlyAudible()
+          if (nonPlayingStreak >= 2 && !stillAudible) {
+            this.stopMonitor()
+            this.playing = false
+            this.onState({
+              status: 'paused',
+              trackKey: key,
+              elapsed: state.elapsed,
+              duration: state.duration ?? track.duration ?? null,
+            })
+          }
+        }
+      } catch {
+        /* Navigation or world teardown ends monitoring naturally. */
+      } finally {
+        polling = false
+      }
+    }, 1000)
+  }
 
   private ensure(): BrowserWindow {
     if (this.view && !this.view.webContents.isDestroyed()) return this.view
@@ -106,25 +226,35 @@ export class VKAudioPlayer {
     const life = new AbortController()
     this.viewAbort.set(view, life)
     const resetViewState = () => {
-      if (this.view !== view) return
+      if (this.view !== view) return false
+      const wasActive = this.playing || this.startingRevision !== undefined
+      this.stopMonitor()
       ++this.revision
       this.cancellation?.abort()
       this.playing = false
       this.currentKey = null
       this.view = null
+      return wasActive
     }
     const teardown = () => {
       life.abort()
       main.off('closed', closeWithHost)
-      resetViewState()
+      return resetViewState()
     }
     const closeWithHost = () => this.close()
     main.once('closed', closeWithHost)
     view.once('closed', teardown)
     view.webContents.on('destroyed', teardown)
     view.webContents.on('render-process-gone', () => {
-      teardown()
+      this.resolvedLibraryURL = null
+      const wasActive = teardown()
       if (!view.isDestroyed()) view.destroy()
+      if (wasActive) {
+        this.onState({
+          status: 'error',
+          error: 'Плеер VK перезапустился. Нажми «Слушать оригинал VK» ещё раз.',
+        })
+      }
     })
     return view
   }
@@ -235,27 +365,36 @@ export class VKAudioPlayer {
   private async stopPage(
     targetView: BrowserWindow | null = this.view,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const view = targetView
-    if (!view || view.webContents.isDestroyed()) return
+    if (!view || view.webContents.isDestroyed()) return true
     if (view.webContents.isLoadingMainFrame()) view.webContents.stop()
     try {
-      await this.execute(view, `(${stopVKAudioPage.toString()})()`, {
-        signal,
-        timeoutMs: 3000,
-      })
+      const res = await this.execute<{ stopped?: boolean } | undefined>(
+        view,
+        `(${stopVKAudioPage.toString()})()`,
+        {
+          signal,
+          timeoutMs: 3000,
+        },
+      )
+      return res?.stopped ?? true
     } catch {
-      /* Navigation or closing already stops this document. */
+      return false
     }
   }
 
   private async applyVolume(view: BrowserWindow, signal?: AbortSignal): Promise<void> {
     if (view.webContents.isDestroyed()) return
     try {
-      await this.execute(view, `(${setVKAudioVolume.toString()})(${this.volume})`, {
-        signal,
-        timeoutMs: 2000,
-      })
+      await this.execute<VKAudioVolumeResult | boolean>(
+        view,
+        `(${setVKAudioVolume.toString()})(${this.volume})`,
+        {
+          signal,
+          timeoutMs: 2000,
+        },
+      )
     } catch {
       /* Page navigation, cancellation, or closing can reject isolated execution. */
     }
@@ -284,17 +423,30 @@ export class VKAudioPlayer {
       track.position,
     ])
     if (this.currentKey === key && this.playing) return this.pause()
+
+    const canFastResume =
+      this.currentKey === key &&
+      !this.playing &&
+      Boolean(
+        this.view &&
+        !this.view.webContents.isDestroyed() &&
+        isExactVKLibraryURL(this.view.webContents.getURL()),
+      )
+
+    this.stopMonitor()
     const revision = ++this.revision
     this.cancellation?.abort()
     const cancellation = new AbortController()
     this.cancellation = cancellation
     this.startingRevision = revision
     this.playing = false
-    this.currentKey = null
-    this.lastTrack = undefined
-    // Interrupt immediately, then serialize navigation so an older request cannot
-    // navigate or start playing after the user selected another original.
-    const stopped = this.stopPage(this.view, cancellation.signal)
+    if (!canFastResume) {
+      this.currentKey = null
+      this.lastTrack = undefined
+    }
+    const stopped = canFastResume
+      ? Promise.resolve(true)
+      : this.stopPage(this.view, cancellation.signal)
     const previous = this.pending
     const task = (async (): Promise<VKAudioResult> => {
       await stopped
@@ -304,19 +456,57 @@ export class VKAudioPlayer {
       const view = this.ensure()
       let watch: ReturnType<typeof setInterval> | undefined
       try {
+        if (canFastResume && !view.webContents.isDestroyed()) {
+          this.progress('Продолжаем воспроизведение VK…')
+          view.webContents.setAudioMuted(this.volume === 0)
+          try {
+            const resumed = await this.execute<{ playing?: boolean } | undefined>(
+              view,
+              this.serializeWithHelpers(resumeVKAudioPage, {
+                artist: track.artist,
+                title: track.title,
+                duration: track.duration,
+                volume: this.volume,
+              }),
+              { signal: cancellation.signal, timeoutMs: 5000 },
+            )
+            if (cancelled()) return { playing: false }
+            if (resumed?.playing) {
+              this.playing = true
+              this.currentKey = key
+              this.lastTrack = track
+              view.webContents.setAudioMuted(this.volume === 0)
+              await this.applyVolume(view, cancellation.signal)
+              this.onState({
+                status: 'playing',
+                trackKey: key,
+                duration: track.duration ?? null,
+              })
+              this.startMonitor(view, track, key, revision)
+              return { playing: true }
+            }
+          } catch {
+            /* Fall back to full lookup when fast resume is unavailable. */
+          }
+          if (cancelled()) return { playing: false }
+          await this.stopPage(view, cancellation.signal)
+          this.currentKey = null
+          this.lastTrack = undefined
+        }
+
         this.progress('Открываем личную медиатеку VK…')
         const personal = vkLibraryURL(this.personalLibrary())
-        const current = vkLibraryURL(view.webContents.getURL())
-        const hasSearchQuery = (() => {
-          try {
-            return new URL(view.webContents.getURL()).searchParams.has('q')
-          } catch {
-            return false
-          }
-        })()
-        if (!current || hasSearchQuery || (personal && personal !== current))
-          await this.load(view, personal ?? current ?? 'https://vk.com/audio', cancellation.signal)
+        const currentUrl = view.webContents.getURL()
+        const canonicalCurrent = vkLibraryURL(currentUrl)
+        if (!isExactVKLibraryURL(currentUrl) || (personal && personal !== canonicalCurrent)) {
+          await this.load(
+            view,
+            personal ?? canonicalCurrent ?? this.resolvedLibraryURL ?? 'https://vk.com/audio',
+            cancellation.signal,
+          )
+        }
         if (cancelled()) return { playing: false }
+
         // Catalogue home is not the user's list. Follow the same public tab as
         // the export adapter, including vk.com -> vk.ru redirects and hydration.
         for (let attempt = 0; attempt < 40; attempt++) {
@@ -326,24 +516,32 @@ export class VKAudioPlayer {
           >(
             view,
             `(() => { const readVKLibraryLink = ${readVKLibraryLink.toString()}; const isVKSignInPage = ${isVKSignInPage.toString()}; return { link: readVKLibraryLink(), signIn: isVKSignInPage() }; })()`,
-            { signal: cancellation.signal },
+            { signal: cancellation.signal, timeoutMs: 5000 },
           )
           if (typeof probe === 'object' && probe !== null && probe.signIn === true) {
+            this.resolvedLibraryURL = null
             return {
               playing: false,
               error: 'Войди в VK в разделе «Подключения» и открой «Моя музыка».',
             }
           }
-          const link = vkLibraryURL(typeof probe === 'string' ? probe : (probe?.link ?? null))
-          if (link && view.webContents.getURL() !== link) {
+          const currentPageUrl = view.webContents.getURL()
+          const link =
+            vkLibraryURL(typeof probe === 'string' ? probe : (probe?.link ?? null)) ??
+            vkLibraryURL(currentPageUrl)
+          if (link && !isExactVKLibraryURL(currentPageUrl)) {
             await this.load(view, link, cancellation.signal)
+            this.resolvedLibraryURL = link
             break
           }
-          if (vkLibraryURL(view.webContents.getURL())) break
+          if (isExactVKLibraryURL(currentPageUrl)) {
+            this.resolvedLibraryURL = vkLibraryURL(currentPageUrl)
+            break
+          }
           await this.delay(150, cancellation.signal)
         }
         if (cancelled()) return { playing: false }
-        if (!vkLibraryURL(view.webContents.getURL()))
+        if (!isExactVKLibraryURL(view.webContents.getURL()))
           return {
             playing: false,
             error:
@@ -354,8 +552,8 @@ export class VKAudioPlayer {
         view.webContents.setAudioMuted(this.volume === 0)
         await this.applyVolume(view, cancellation.signal)
         if (cancelled()) return { playing: false }
-        let polling = false,
-          lastProgress = ''
+        let polling = false
+        let lastProgress = ''
         watch = setInterval(async () => {
           if (polling || cancelled() || view.webContents.isDestroyed()) return
           polling = true
@@ -375,12 +573,29 @@ export class VKAudioPlayer {
             polling = false
           }
         }, 350)
-        const trackWithVolume: VKAudioTrack = { ...track, volume: this.volume }
-        const result = await this.execute<VKAudioResult>(
+        const trackWithVolume: VKAudioTrack & { skipSearch?: boolean } = {
+          ...track,
+          volume: this.volume,
+        }
+        let result = await this.execute<VKAudioResult & { needsCleanReload?: boolean }>(
           view,
-          `(${playVKLibraryTrack.toString()})(${JSON.stringify(trackWithVolume)})`,
-          { signal: cancellation.signal },
+          this.serializeWithHelpers(playVKLibraryTrack, trackWithVolume),
+          { signal: cancellation.signal, timeoutMs: 150000 },
         )
+        if (!cancelled() && !result.playing && result.needsCleanReload) {
+          const cleanUrl = this.resolvedLibraryURL ?? personal ?? 'https://vk.com/audio'
+          await this.load(view, cleanUrl, cancellation.signal)
+          if (!cancelled()) {
+            result = await this.execute<VKAudioResult & { needsCleanReload?: boolean }>(
+              view,
+              this.serializeWithHelpers(playVKLibraryTrack, {
+                ...trackWithVolume,
+                skipSearch: true,
+              }),
+              { signal: cancellation.signal, timeoutMs: 150000 },
+            )
+          }
+        }
         if (cancelled()) return { playing: false }
         if (result.playing) {
           this.playing = true
@@ -388,19 +603,31 @@ export class VKAudioPlayer {
           this.lastTrack = track
           if (!view.webContents.isDestroyed()) view.webContents.setAudioMuted(this.volume === 0)
           await this.applyVolume(view, cancellation.signal)
+          this.onState({
+            status: 'playing',
+            trackKey: key,
+            elapsed: 0,
+            duration: track.duration ?? null,
+          })
+          this.startMonitor(view, track, key, revision)
         } else {
           await this.stopPage(view, cancellation.signal)
           if (!view.webContents.isDestroyed()) view.webContents.setAudioMuted(true)
+          this.onState({ status: 'error', error: result.error })
         }
-        return result
+        return result.needsCleanReload
+          ? { playing: result.playing, ...(result.error ? { error: result.error } : {}) }
+          : result
       } catch (error) {
         if (cancelled()) return { playing: false }
+        const message = humanizeNetworkError(
+          error,
+          'Не удалось воспроизвести запись из VK. Проверь сеть и повтори попытку.',
+        )
+        this.onState({ status: 'error', error: message })
         return {
           playing: false,
-          error: humanizeNetworkError(
-            error,
-            'Не удалось воспроизвести запись из VK. Проверь сеть и повтори попытку.',
-          ),
+          error: message,
         }
       } finally {
         clearInterval(watch)
@@ -412,6 +639,7 @@ export class VKAudioPlayer {
   }
 
   async pause(): Promise<VKAudioResult> {
+    this.stopMonitor()
     const starting = this.startingRevision === this.revision
     ++this.revision
     this.cancellation?.abort()
@@ -420,10 +648,27 @@ export class VKAudioPlayer {
     if (view && !view.webContents.isDestroyed()) view.webContents.setAudioMuted(true)
     if (starting) {
       this.view = null
+      this.currentKey = null
       this.destroyView(view)
+      this.onState({ status: 'paused', trackKey: null })
       return { playing: false }
     }
     await this.stopPage(view)
+    if (view && !view.webContents.isDestroyed() && this.view === view) {
+      await this.delay(150)
+      if (
+        this.view === view &&
+        !this.playing &&
+        !view.webContents.isDestroyed() &&
+        typeof view.webContents.isCurrentlyAudible === 'function' &&
+        view.webContents.isCurrentlyAudible()
+      ) {
+        this.view = null
+        this.currentKey = null
+        this.destroyView(view)
+      }
+    }
+    this.onState({ status: 'paused', trackKey: this.currentKey })
     return { playing: false }
   }
 
@@ -433,19 +678,39 @@ export class VKAudioPlayer {
       : { playing: false }
   }
 
+  async seek(seconds: number): Promise<{ ok: boolean }> {
+    const view = this.view
+    if (!view || view.webContents.isDestroyed() || (!this.playing && !this.currentKey)) {
+      return { ok: false }
+    }
+    try {
+      const res = await this.execute<{ ok?: boolean } | undefined>(
+        view,
+        this.serializeWithHelpers(seekVKAudioPage, seconds),
+        { timeoutMs: 3000 },
+      )
+      return { ok: Boolean(res?.ok) }
+    } catch {
+      return { ok: false }
+    }
+  }
+
   stop(): void {
     void this.pause()
     this.currentKey = null
   }
 
   close(): void {
+    this.stopMonitor()
     ++this.revision
     this.cancellation?.abort()
     this.playing = false
     this.currentKey = null
     this.lastTrack = undefined
+    this.resolvedLibraryURL = null
     const view = this.view
     this.view = null
     this.destroyView(view)
+    this.onState({ status: 'idle' })
   }
 }

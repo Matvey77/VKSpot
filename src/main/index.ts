@@ -7,11 +7,16 @@ import { resolveDevRendererUrl } from './ipc/router'
 import { Jobs } from './jobs/runner'
 import { configureSpotifyNetwork, configureVKNetwork } from './platform/network'
 import { proxySchema } from '../shared/model'
+import { humanizeNetworkError } from '../shared/ru'
+import type { SpotifyEmbedErrorEvent } from '../shared/types'
 import { Spotify } from './integrations/spotify/api'
 import { SpotifyBrowser } from './integrations/spotify/browser'
+import { SpotifyPreviewService } from './integrations/spotify/preview'
 import { Store } from './storage'
 import { VKAudioPlayer } from './integrations/vk/audio'
 import { VKSessionManager } from './integrations/vk/session'
+
+const SPOTIFY_EMBED_URL_RE = /^https:\/\/open\.spotify\.com\/embed\/track\/([A-Za-z0-9]{22})/i
 
 let main: BrowserWindow
 const backgroundTest =
@@ -20,6 +25,7 @@ let store: Store
 let spotify: Spotify
 let jobs: Jobs
 let spotifyBrowser: SpotifyBrowser
+let spotifyPreview: SpotifyPreviewService
 let vkAudio: VKAudioPlayer
 let vkSession: VKSessionManager
 
@@ -78,11 +84,17 @@ app
       session.fromPartition('vkspot-spotify-api').fetch(url, init),
     )
     spotifyBrowser = new SpotifyBrowser(() => main, changed)
+    spotifyPreview = new SpotifyPreviewService((url, init) =>
+      session.fromPartition('vkspot-spotify-api').fetch(url, init),
+    )
     vkAudio = new VKAudioPlayer(
       () => main,
       () => vkSession.libraryURL(),
       (message) => {
         if (main && !main.isDestroyed()) main.webContents.send('vkspot:vk-audio-progress', message)
+      },
+      (state) => {
+        if (main && !main.isDestroyed()) main.webContents.send('vkspot:vk-audio-state', state)
       },
     )
 
@@ -171,6 +183,67 @@ app
         details.preventDefault()
       }
     })
+    main.webContents.on(
+      'did-fail-load',
+      (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+        if (isMainFrame || errorCode === -3 || main.isDestroyed()) return
+        const match = validatedURL.match(SPOTIFY_EMBED_URL_RE)
+        if (!match) return
+        const raw = errorDescription || String(errorCode)
+        const isTimeout = /TIMED_OUT|TIMEOUT/i.test(raw) || errorCode === -7 || errorCode === -118
+        const message = humanizeNetworkError(
+          raw,
+          'Не удалось загрузить виджет Spotify. Проверь интернет или прокси Spotify в «Подключениях».',
+        )
+        const payload: SpotifyEmbedErrorEvent = {
+          trackId: match[1],
+          errorKind: isTimeout ? 'timeout' : 'network',
+          message,
+        }
+        main.webContents.send('vkspot:spotify-embed-error', payload)
+      },
+    )
+    session.defaultSession.webRequest.onCompleted(
+      { urls: ['https://open.spotify.com/embed/track/*'] },
+      (details) => {
+        if (details.statusCode < 400 || main.isDestroyed()) return
+        const match = details.url.match(SPOTIFY_EMBED_URL_RE)
+        if (!match) return
+        let errorKind: SpotifyEmbedErrorEvent['errorKind'] = 'network'
+        let message = `Spotify вернул ошибку ${details.statusCode} при загрузке виджета.`
+        if (details.statusCode === 403) {
+          errorKind = 'geo'
+          message =
+            'Spotify ограничил доступ к виджету для этого подключения. Проверь прокси Spotify в «Подключениях».'
+        } else if (details.statusCode === 404) {
+          errorKind = 'unavailable'
+          message = 'Трек недоступен для встроенного прослушивания в Spotify.'
+        } else if (details.statusCode === 429) {
+          errorKind = 'rate-limit'
+          message = 'Spotify временно ограничил частоту запросов виджета. Повтори позже.'
+        } else if (details.statusCode >= 500) {
+          message = 'Сервер Spotify временно недоступен. Повтори попытку позже.'
+        }
+        main.webContents.send('vkspot:spotify-embed-error', {
+          trackId: match[1],
+          errorKind,
+          message,
+        } satisfies SpotifyEmbedErrorEvent)
+      },
+    )
+    main.webContents.on('before-input-event', (event, input) => {
+      if (
+        input.type === 'keyDown' &&
+        input.key === 'Escape' &&
+        !main.isDestroyed() &&
+        main.webContents.focusedFrame &&
+        main.webContents.focusedFrame !== main.webContents.mainFrame
+      ) {
+        event.preventDefault()
+        main.webContents.focus()
+        main.webContents.send('vkspot:inspector-escape')
+      }
+    })
     const rendererFilePath = join(__dirname, '../renderer/index.html')
     const devRendererUrl = resolveDevRendererUrl()
     registerIpc({
@@ -179,6 +252,7 @@ app
       spotify,
       jobs,
       spotifyBrowser,
+      spotifyPreview,
       vkAudio,
       vkSession,
       dataPath,

@@ -1,5 +1,15 @@
 import type { CSSProperties } from 'react'
-import { Loader2, Pause, Play, ShieldCheck, Volume1, Volume2, VolumeX } from 'lucide-react'
+import {
+  ExternalLink,
+  Loader2,
+  Pause,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  Volume1,
+  Volume2,
+  VolumeX,
+} from 'lucide-react'
 import { formatDuration as duration } from '../../../../../core/library'
 import type { TrackRow } from '../../../../../shared/types'
 
@@ -9,23 +19,40 @@ export function VKOriginalCard({
   playing,
   loading,
   progress,
+  elapsed,
+  totalDuration,
   error,
   volume,
   onVolumeChange,
   onToggleMute,
   onTogglePlay,
+  onSeek,
+  onOpenVK,
 }: {
   row: TrackRow
   busy: boolean
   playing: boolean
   loading: boolean
   progress: string
+  elapsed: number | null
+  totalDuration: number | null
   error: string | null
   volume: number
   onVolumeChange: (volume: number) => void
   onToggleMute: () => void
   onTogglePlay: () => void
+  onSeek: (seconds: number) => void
+  onOpenVK?: () => void
 }) {
+  const effectiveDuration = totalDuration ?? row.source.duration
+  const showProgress =
+    (playing || (elapsed !== null && elapsed > 0)) &&
+    effectiveDuration !== null &&
+    effectiveDuration > 0
+  const safeDuration = effectiveDuration ?? 0
+  const safeElapsed = Math.min(safeDuration, Math.max(0, Math.round(elapsed ?? 0)))
+  const progressPercent = safeDuration > 0 ? Math.round((safeElapsed / safeDuration) * 100) : 0
+
   return (
     <div className="inspector-card">
       <h3>
@@ -46,7 +73,8 @@ export function VKOriginalCard({
         <button
           type="button"
           className={`audio-listen-button ${playing ? 'playing' : ''}`}
-          disabled={busy || row.source.availability === 'blocked'}
+          disabled={row.source.availability === 'blocked' || (busy && !playing && !loading)}
+          aria-pressed={playing}
           onClick={onTogglePlay}
           title={
             row.source.availability === 'blocked'
@@ -112,8 +140,47 @@ export function VKOriginalCard({
             <span className="audio-pulse-dot" aria-hidden="true" /> Играет VK
           </span>
         )}
-        {error && <span className="audio-error-hint">{error}</span>}
       </div>
+      {showProgress && (
+        <div className="audio-progress-row">
+          <span className="audio-time">{duration(safeElapsed)}</span>
+          <input
+            type="range"
+            className="audio-progress-slider"
+            min={0}
+            max={safeDuration}
+            step={1}
+            value={safeElapsed}
+            aria-label="Позиция воспроизведения VK"
+            aria-valuetext={`${duration(safeElapsed)} из ${duration(safeDuration)}`}
+            style={{ '--progress-percent': `${progressPercent}%` } as CSSProperties}
+            onChange={(event) => onSeek(Number(event.target.value))}
+          />
+          <span className="audio-time">{duration(safeDuration)}</span>
+        </div>
+      )}
+      {error && (
+        <div className="audio-error-box" role="alert">
+          <span className="audio-error-hint">{error}</span>
+          <div className="audio-error-actions">
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy || row.source.availability === 'blocked'}
+              onClick={onTogglePlay}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              Повторить
+            </button>
+            {onOpenVK && /Подключения|Войди|Мою музыку|капч/i.test(error) && (
+              <button type="button" className="secondary" onClick={onOpenVK}>
+                <ExternalLink size={13} aria-hidden="true" />
+                Открыть VK
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {row.source.availability === 'blocked' && (
         <span className="status-tag blocked">Недоступна в VK</span>
       )}

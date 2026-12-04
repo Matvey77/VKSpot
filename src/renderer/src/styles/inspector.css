@@ -196,9 +196,19 @@
   flex-direction: column;
   background: var(--surface);
 }
-.inspector-sequential {
+.inspector.layout-sequential .inspector-columns {
   display: flex;
   flex-direction: column;
+}
+.inspector.layout-sequential .inspector-column-vk,
+.inspector.layout-sequential .inspector-column-spotify {
+  display: contents;
+}
+.inspector.layout-sequential .inspector-column-vk > .inspector-section:last-child {
+  order: 2;
+}
+.inspector.layout-sequential .inspector-column-spotify .inspector-section {
+  border-bottom: 1px solid var(--line);
 }
 .inspector-card {
   display: flex;

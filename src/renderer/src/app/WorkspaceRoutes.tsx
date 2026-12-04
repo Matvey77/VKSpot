@@ -429,6 +429,7 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
                 onSelectedChange={setSelected}
                 onImportFile={handleImport}
                 onOpenVK={handleGoConnections}
+                onOpenVKWindow={openVK}
                 onTransferClick={handleLibraryTransfer}
                 onUndo={handleUndo}
                 onOpenSpotifyPanel={openSpotifyPanel}

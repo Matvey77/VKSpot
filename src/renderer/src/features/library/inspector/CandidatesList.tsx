@@ -1,31 +1,34 @@
 import { useMemo } from 'react'
-import { ArrowRight, Check, Headphones, Search } from 'lucide-react'
+import { ArrowRight, Check, Headphones, Loader2, Pause, Search } from 'lucide-react'
 import { formatDuration as duration } from '../../../../../core/library'
 import { assessCandidates, formatDurationDelta } from '../../../../../core/matching'
 import { spotifyTrackId } from '../../../../../core/spotify-link'
 import type { MatchingRules, SpotifyTrack, TrackRow } from '../../../../../shared/types'
 import { SpotifyIcon } from '../../../components/brand/BrandIcons'
 import IconButton from '../../../components/ui/IconButton'
-import { SpotifyEmbedPlayer } from './SpotifyEmbedPlayer'
+import { SpotifyPreviewPlayer } from './SpotifyEmbedPlayer'
+import type { SpotifyPreviewController, SpotifyPreviewSlot } from './useSpotifyPreview'
 
 export function CandidatesList({
   row,
   matchingRules,
+  theme,
   busy,
   modified,
   searching,
-  playingSpotifyId,
+  spotifyPreview,
   onToggleSpotify,
   onSelectCandidate,
   onExternal,
 }: {
   row: TrackRow
   matchingRules: MatchingRules
+  theme: 'light' | 'dark'
   busy: boolean
   modified: boolean
   searching: boolean
-  playingSpotifyId: string | null
-  onToggleSpotify: (trackId: string) => void
+  spotifyPreview: SpotifyPreviewController
+  onToggleSpotify: (slot: SpotifyPreviewSlot) => void
   onSelectCandidate: (candidate: SpotifyTrack) => Promise<boolean> | void
   onExternal: (url: string) => void
 }) {
@@ -42,7 +45,9 @@ export function CandidatesList({
         {row.working.candidates.map((candidate, index) => {
           const assessment = assessments[index]
           const candTrackId = spotifyTrackId(candidate.uri || candidate.url)
-          const isCandPlaying = playingSpotifyId === candTrackId
+          const isCandActive = spotifyPreview.isActive('candidate', candTrackId)
+          const isCandLoading = isCandActive && spotifyPreview.mode === 'loading'
+          const isCandPlaying = isCandActive && spotifyPreview.playing
           const isChosen =
             row.working.destination === 'spotify' && row.working.spotify?.uri === candidate.uri
           const deltaLabel = assessment
@@ -90,8 +95,14 @@ export function CandidatesList({
                   )}
                 </div>
               )}
-              {isCandPlaying && candTrackId && (
-                <SpotifyEmbedPlayer trackId={candTrackId} title={`Spotify: ${candidate.title}`} />
+              {isCandActive && candTrackId && (
+                <SpotifyPreviewPlayer
+                  trackId={candTrackId}
+                  title={`Spotify: ${candidate.title}`}
+                  theme={theme}
+                  preview={spotifyPreview}
+                  onOpenExternal={() => onExternal(candidate.url)}
+                />
               )}
               <div className="button-row">
                 <button
@@ -116,13 +127,28 @@ export function CandidatesList({
                 {candTrackId && (
                   <button
                     type="button"
-                    className={`audio-listen-button ${isCandPlaying ? 'active' : ''}`}
-                    disabled={busy}
-                    onClick={() => onToggleSpotify(candTrackId)}
-                    title={isCandPlaying ? 'Скрыть плеер' : 'Слушать превью'}
+                    className={`audio-listen-button ${isCandPlaying ? 'playing' : isCandActive ? 'active' : ''}`}
+                    disabled={busy && !isCandActive}
+                    aria-pressed={isCandActive}
+                    onClick={() => onToggleSpotify({ slot: 'candidate', trackId: candTrackId })}
+                    title={isCandActive ? 'Скрыть плеер' : 'Слушать превью Spotify'}
                   >
-                    <Headphones size={13} aria-hidden="true" />
-                    <span>{isCandPlaying ? 'Пауза' : 'Слушать'}</span>
+                    {isCandLoading ? (
+                      <Loader2 size={13} className="spinning" aria-hidden="true" />
+                    ) : isCandPlaying ? (
+                      <Pause size={13} aria-hidden="true" />
+                    ) : (
+                      <Headphones size={13} aria-hidden="true" />
+                    )}
+                    <span>
+                      {isCandLoading
+                        ? 'Загрузка…'
+                        : isCandPlaying
+                          ? 'Пауза'
+                          : isCandActive
+                            ? 'Скрыть'
+                            : 'Слушать'}
+                    </span>
                   </button>
                 )}
                 <IconButton

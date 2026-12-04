@@ -1,5 +1,6 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type ElectronApplication } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
+import { silentWav } from '../fixtures/vk-audio-page'
 import {
   getAppState,
   importSyntheticCollection,
@@ -9,6 +10,49 @@ import {
 import { openLibrary } from './navigation'
 import { setWindowContentSize, withTestApp } from './support'
 
+async function mockSpotifyPreview(
+  app: ElectronApplication,
+  mode: 'audio' | 'embed-only' | 'error-then-audio',
+) {
+  const wav = Array.from(silentWav())
+  await app.evaluate(
+    async ({ session }, { mode, wav }) => {
+      let calls = 0
+      const apiSession = session.fromPartition('vkspot-spotify-api')
+      if (apiSession.protocol.isProtocolHandled('https')) {
+        apiSession.protocol.unhandle('https')
+      }
+      await apiSession.protocol.handle('https', (request) => {
+        const url = new URL(request.url)
+        if (url.hostname === 'open.spotify.com' && url.pathname.startsWith('/embed/track/')) {
+          calls += 1
+          if (mode === 'error-then-audio' && calls === 1) {
+            return new Response('Forbidden', { status: 403 })
+          }
+          if (mode === 'embed-only') {
+            return new Response('<html><body>No preview</body></html>', {
+              status: 200,
+              headers: { 'content-type': 'text/html; charset=utf-8' },
+            })
+          }
+          return new Response(
+            '<script id="__NEXT_DATA__" type="application/json">{"audioPreview":{"url":"https://p.scdn.co/mp3-preview/fixture.wav"}}</script>',
+            { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+          )
+        }
+        if (url.hostname === 'p.scdn.co') {
+          return new Response(new Uint8Array(wav), {
+            status: 200,
+            headers: { 'content-type': 'audio/wav' },
+          })
+        }
+        return new Response('Not mocked', { status: 404 })
+      })
+    },
+    { mode, wav },
+  )
+}
+
 test('independent filters, exposed decisions and manual Spotify links preserve source, undo and restart', async () => {
   await withTestApp('vkspot-review-', async (ctx) => {
     let app = ctx.app
@@ -16,6 +60,7 @@ test('independent filters, exposed decisions and manual Spotify links preserve s
     await page.route('https://open.spotify.com/embed/**', (route) =>
       route.fulfill({ contentType: 'text/html', body: '<p>Synthetic Spotify preview</p>' }),
     )
+    await mockSpotifyPreview(app, 'embed-only')
     const original = await importSyntheticCollection(page, {
       name: 'Decision fixture',
       origin: 'Synthetic',
@@ -174,9 +219,13 @@ test('independent filters, exposed decisions and manual Spotify links preserve s
   })
 })
 
-test('in-app audio comparison controls are available for VK source and Spotify candidates', async () => {
+test('in-app audio comparison controls support native Spotify preview with volume, error retry, and embed fallback', async () => {
   await withTestApp('vkspot-review-', async ({ app }) => {
     const page = await app.firstWindow()
+    await page.route('https://open.spotify.com/embed/**', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<p>Synthetic Spotify embed</p>' }),
+    )
+    await mockSpotifyPreview(app, 'error-then-audio')
     const imported = await importSyntheticCollection(page, {
       name: 'Audio review fixture',
       completeness: { expected: 1, status: 'unverified', message: 'Test only' },
@@ -210,30 +259,46 @@ test('in-app audio comparison controls are available for VK source and Spotify c
     await expect(vkListenBtn).toBeVisible()
     await expect(vkListenBtn).toContainText('Слушать оригинал VK')
 
-    // 2. Spotify candidate listen button is visible
-    const spotifyListenBtn = page.locator('.candidate .audio-listen-button')
+    // 2. Spotify candidate listen button shows error card on 403 and recovers on retry
+    const spotifyListenBtn = page.locator('.candidate > .button-row .audio-listen-button')
     await expect(spotifyListenBtn).toBeVisible()
     await expect(spotifyListenBtn).toContainText('Слушать')
-
-    // 3. Toggle Spotify embed player
     await spotifyListenBtn.click()
+    const errorCard = page.locator('.candidate .spotify-preview-error')
+    await expect(errorCard).toBeVisible()
+    await expect(errorCard).toContainText('прокси Spotify')
+    await errorCard.getByRole('button', { name: 'Повторить', exact: true }).click()
+
+    // 3. Native Spotify preview plays with volume slider and seek bar
+    const nativePlayer = page.locator('.candidate .spotify-preview-card')
+    await expect(nativePlayer.getByLabel('Громкость Spotify', { exact: true })).toBeVisible()
+    await expect(nativePlayer.getByLabel('Позиция превью Spotify', { exact: true })).toBeVisible()
     await expect(spotifyListenBtn).toContainText('Пауза')
+
+    // 4. Switch to Spotify embed widget manually
+    await nativePlayer.getByRole('button', { name: 'Виджет', exact: true }).click()
     const iframe = page.locator('.spotify-embed-card iframe')
     await expect(iframe).toBeVisible()
     expect(await iframe.getAttribute('src')).toContain(
       'open.spotify.com/embed/track/4cOdK2wGLETKBW3PvgPWqT',
     )
 
-    // 4. Hide player
+    // 5. Hide player via toggle and verify Shift+Space hotkey launches it again
     await spotifyListenBtn.click()
     await expect(spotifyListenBtn).toContainText('Слушать')
     await expect(page.locator('.spotify-embed-card iframe')).toHaveCount(0)
+    await page.keyboard.press('Shift+Space')
+    await expect(page.locator('.candidate .spotify-preview-card')).toBeVisible()
   })
 })
 
-test('table inspector supports resizing, layout toggle (parallel/sequential), reset decision and candidate audio preview', async () => {
+test('table inspector prevents duplicate Spotify players, preserves active preview across layout switch, and resets decision', async () => {
   await withTestApp('vkspot-review-inspector-', async ({ app }) => {
     const page = await app.firstWindow()
+    await page.route('https://open.spotify.com/embed/**', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<p>Synthetic Spotify embed</p>' }),
+    )
+    await mockSpotifyPreview(app, 'audio')
     const imported = await importSyntheticCollection(page, {
       name: 'Inspector test',
       tracks: [{ id: 'vk_1', artist: 'Artist Name', title: 'Song Title', duration: 180 }],
@@ -280,22 +345,26 @@ test('table inspector supports resizing, layout toggle (parallel/sequential), re
     await expect(resetBtn).toBeVisible()
     await expect(resetBtn).toContainText('Сбросить решение')
 
-    // 4. Toggle layout to sequential and back to parallel
+    // 4. Candidate audio preview mounts ONLY ONE player (chosen match must not duplicate it)
+    const candidateListenBtn = inspector.locator('.candidate > .button-row .audio-listen-button')
+    await expect(candidateListenBtn).toBeVisible()
+    await expect(candidateListenBtn).toContainText('Слушать')
+    await candidateListenBtn.click()
+    await expect(inspector.locator('.spotify-preview-card')).toHaveCount(1)
+    await expect(inspector.locator('.candidate .spotify-preview-card')).toHaveCount(1)
+    await expect(inspector.locator('.chosen-match .spotify-preview-card')).toHaveCount(0)
+
+    // 5. Toggle layout to sequential and back to parallel WITHOUT losing active preview
     const seqBtn = page.getByTitle('Последовательное отображение (друг под другом)')
     await expect(seqBtn).toBeVisible()
     await seqBtn.click()
     await expect(inspector).toHaveClass(/layout-sequential/)
+    await expect(inspector.locator('.candidate .spotify-preview-card')).toHaveCount(1)
 
     const parBtn = page.getByTitle('Параллельное отображение (VK и Spotify рядом)')
     await parBtn.click()
     await expect(inspector).toHaveClass(/layout-parallel/)
-
-    // 5. Candidate audio preview button inside inspector
-    const candidateListenBtn = inspector.locator('.candidate .audio-listen-button')
-    await expect(candidateListenBtn).toBeVisible()
-    await expect(candidateListenBtn).toContainText('Слушать')
-    await candidateListenBtn.click()
-    await expect(inspector.locator('.candidate .spotify-embed-card iframe')).toBeVisible()
+    await expect(inspector.locator('.candidate .spotify-preview-card')).toHaveCount(1)
 
     // 6. Reset decision clears destination to unresolved
     await resetBtn.click()

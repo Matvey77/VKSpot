@@ -2,7 +2,17 @@ import { z } from 'zod'
 import type { IpcHandler, IpcServices } from '../register'
 
 export function registerSpotifyIpc(handler: IpcHandler, services: IpcServices): void {
-  const { main, store, spotify, jobs, spotifyBrowser, changed, verifySpotifyProfile } = services
+  const {
+    main,
+    store,
+    spotify,
+    jobs,
+    spotifyBrowser,
+    spotifyPreview,
+    vkAudio,
+    changed,
+    verifySpotifyProfile,
+  } = services
 
   handler('connectSpotify', async () => {
     await spotify.authorize(store.settings().clientId)
@@ -39,6 +49,7 @@ export function registerSpotifyIpc(handler: IpcHandler, services: IpcServices): 
         height: Math.min(parsed.height, Math.max(100, height - y)),
       }
       jobs.pauseBrowserActive()
+      void vkAudio.pause()
       await spotifyBrowser.show(clamped, parsedOwner)
       return
     }
@@ -49,4 +60,15 @@ export function registerSpotifyIpc(handler: IpcHandler, services: IpcServices): 
     const parsedOwner = z.string().uuid().optional().parse(owner)
     await spotifyBrowser.reload(parsedOwner)
   })
+
+  handler(
+    'loadSpotifyPreview',
+    async (trackId) =>
+      await spotifyPreview.load(
+        z
+          .string()
+          .regex(/^[A-Za-z0-9]{22}$/)
+          .parse(trackId),
+      ),
+  )
 }
