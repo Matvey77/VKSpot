@@ -113,6 +113,10 @@
       "ru"
     ]
   },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "tar": "^8.1.2"
+  },
   "allowScripts": {
     "electron@44.9.3": true,
     "esbuild@0.25.12": true,
