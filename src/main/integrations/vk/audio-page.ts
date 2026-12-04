@@ -11,6 +11,27 @@ export type VKPlaybackInspection = {
   duration: number | null
 }
 
+const trackRowSelector =
+  '.audio_row, .audio_item, [data-testid="MusicTrackRow"], [class*="MusicTrackRow_root"], [class*="MusicTrackRow__root"], [data-testentitytag="audio"]'
+const trackSelector = trackRowSelector + ', [data-audio-id], [data-full-id], [data-audio]'
+const libraryScopes = [
+  '[data-testid="AudioCatalog_SectionMyTracks"]',
+  '#au_search_items',
+  '.audio_page__audio_rows_list',
+  '[data-testid="MusicTracksList"]',
+  '[data-testid="MusicTrackList"]',
+]
+
+export function inspectVKLibraryPage() {
+  return {
+    link: readVKLibraryLink(),
+    signIn: isVKSignInPage(),
+    hasLibrary: !!document.querySelector(
+      [trackSelector, ...libraryScopes, '[role="dialog"]', 'img[src*="captcha"]'].join(','),
+    ),
+  }
+}
+
 /** Public DOM only. Executed in an isolated world; no page globals or credentials are read. */
 export function readVKLibraryLink(): string | null {
   const tab =
@@ -29,8 +50,7 @@ export function readVKLibraryLink(): string | null {
   return tab?.href ?? null
 }
 
-/** Public DOM only. Detects a visible VK sign-in gate in an isolated world. */
-export function isVKSignInPage(): boolean {
+export function hasVisibleVKSignInForm(): boolean {
   const visible = (node: Element) => {
     const style = getComputedStyle(node)
     return (
@@ -43,6 +63,15 @@ export function isVKSignInPage(): boolean {
         'input[type="password"], #login_mobile, .login_form, .vkc__AuthRoot__content, [data-test-id="login-form"], [data-testid="login-form"]',
       ),
     ].some(visible) ||
+    [...document.querySelectorAll('form[action]')].some(
+      (form) => visible(form) && /login|auth|sign.?in/i.test(form.getAttribute('action') ?? ''),
+    )
+  )
+}
+
+export function isVKSignInPage(): boolean {
+  return (
+    hasVisibleVKSignInForm() ||
     /^(?:login|id)\.vk\./.test(location.hostname) ||
     location.pathname.startsWith('/join')
   )
@@ -243,7 +272,7 @@ export function setVKAudioVolume(volume: number): VKAudioVolumeResult {
   return { mediaUpdated, sliderUpdated }
 }
 
-/** Shared DOM helpers injected into isolated-world scripts (must remain self-contained). */
+/** DOM helpers shared by the isolated VK playback controls. */
 export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
   const durationPattern = /^\d+(?::\d{2}){1,2}$/
   const clockPattern = /^[−-]?\d+(?::\d{2}){1,2}$/
@@ -628,9 +657,6 @@ export async function playVKLibraryTrack(
 
   const excluded =
     'aside, .audioPlaylistSnippet, [data-testid*="PlaylistSnippet"], [data-testid*="Recommendation"], [data-testid*="Recent"], [data-testid*="History"], [data-testid*="Friends"], [data-testid*="Curator"]'
-  const rootSelector =
-    '.audio_row, .audio_item, [data-testid="MusicTrackRow"], [class*="MusicTrackRow_root"], [class*="MusicTrackRow__root"], [data-testentitytag="audio"]'
-  const selector = rootSelector + ', [data-audio-id], [data-full-id], [data-audio]'
 
   const isNodePlaying = (node: HTMLElement) =>
     node.matches('[data-playing="1"], .audio_row_playing') ||
@@ -867,7 +893,7 @@ export async function playVKLibraryTrack(
     for (const el of document.querySelectorAll<HTMLElement>('button, a, [role="button"]')) {
       if (
         !el.closest(excluded) &&
-        !el.closest(rootSelector) &&
+        !el.closest(trackRowSelector) &&
         visible(el) &&
         /перемешать|shuffle/i.test(el.textContent ?? '')
       ) {
@@ -877,29 +903,21 @@ export async function playVKLibraryTrack(
     return null
   }
 
-  const scopeSelectors = [
-    '[data-testid="AudioCatalog_SectionMyTracks"]',
-    '#au_search_items',
-    '.audio_page__audio_rows_list',
-    '[data-testid="MusicTracksList"]',
-    '[data-testid="MusicTrackList"]',
-  ]
-
   const rows = (customScope?: Element) => {
     const nodes = new Set<HTMLElement>()
     let scope: Element | Document = customScope ?? document
     if (!customScope) {
-      for (const candidateSelector of scopeSelectors) {
+      for (const candidateSelector of libraryScopes) {
         const candidate = document.querySelector(candidateSelector)
-        if (candidate && candidate.querySelector(selector)) {
+        if (candidate && candidate.querySelector(trackSelector)) {
           scope = candidate
           break
         }
       }
     }
     const shuffleBtn = !customScope && scope === document ? shuffleButton() : null
-    for (const element of scope.querySelectorAll<HTMLElement>(selector)) {
-      const node = element.closest<HTMLElement>(rootSelector) ?? element
+    for (const element of scope.querySelectorAll<HTMLElement>(trackSelector)) {
+      const node = element.closest<HTMLElement>(trackRowSelector) ?? element
       if (node.closest(excluded) || !visible(node)) continue
       if (!customScope) {
         const sec = node.closest('section')
@@ -980,15 +998,6 @@ export async function playVKLibraryTrack(
     }
     return undefined
   }
-
-  const signIn = () =>
-    [
-      ...document.querySelectorAll(
-        'input[type="password"], #login_mobile, .login_form, .vkc__AuthRoot__content, [data-test-id="login-form"], [data-testid="login-form"]',
-      ),
-    ].some(visible) ||
-    /^(?:login|id)\.vk\./.test(location.hostname) ||
-    location.pathname.startsWith('/join')
 
   const detectBlockingGate = (): string | null => {
     const captcha = [
@@ -1207,7 +1216,7 @@ export async function playVKLibraryTrack(
   const readyDeadline = Date.now() + 3000
   while (Date.now() < readyDeadline) {
     if (cancelled()) return fail('Поиск оригинала VK отменён.')
-    if (signIn()) return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
+    if (isVKSignInPage()) return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
     const initialItems = rows()
     if (initialItems.length > 0) {
       sawRows = true
@@ -1237,7 +1246,7 @@ export async function playVKLibraryTrack(
     let searchTouched = false
     for (const query of queries) {
       if (cancelled()) return fail('Поиск оригинала VK отменён.')
-      if (signIn()) return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
+      if (isVKSignInPage()) return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
       searchTouched = true
       setSearchInputValue(searchInput, query)
       await sleep(150)
@@ -1271,7 +1280,8 @@ export async function playVKLibraryTrack(
       let expandedMyTracks = false
       while (Date.now() < queryDeadline && Date.now() < deadline) {
         if (cancelled()) return fail('Поиск оригинала VK отменён.')
-        if (signIn()) return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
+        if (isVKSignInPage())
+          return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
         const mySec = findMyTracksSearchSection()
         const isPersonalExpandedView =
           expandedMyTracks &&
@@ -1361,7 +1371,7 @@ export async function playVKLibraryTrack(
   let signature = ''
   while (Date.now() < deadline) {
     if (cancelled()) return fail('Поиск оригинала VK отменён.')
-    if (signIn()) return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
+    if (isVKSignInPage()) return fail('Войди в VK в разделе «Подключения» и открой «Моя музыка».')
     const items = rows()
     if (!items.length) {
       await sleep(200)

@@ -1,6 +1,7 @@
 import { BrowserWindow, WebContentsView, session } from 'electron'
 import { readFileSync } from 'node:fs'
-import { classifyVKPage, readVKPageSignals } from './status'
+import { classifyVKPage } from './status'
+import { requestVKPage, vkPagePreload } from './page-client'
 import { ensureVKSessionPolicy } from './vk-session-policy'
 import { vkExportOptionsSchema, vkImportPreview, vkProgressSchema } from '../../../core/vk-import'
 import type { ImportPreview, VKStatus } from '../../../shared/model'
@@ -70,19 +71,8 @@ export class VKSessionManager {
     }
     const revision = ++this.vkCheckRevision
     this.beginVKCheck()
-    let timeout: ReturnType<typeof setTimeout> | undefined
     try {
-      const signals = (await Promise.race([
-        contents.executeJavaScriptInIsolatedWorld(this.vkWorld, [
-          { code: `(${readVKPageSignals.toString()})()` },
-        ]),
-        new Promise<never>((_resolve, reject) => {
-          timeout = setTimeout(
-            () => reject(new Error('Проверка страницы VK превысила 12 секунд.')),
-            12000,
-          )
-        }),
-      ])) as { personalLibrary?: unknown; signInForm?: unknown; pageError?: unknown } | null
+      const signals = await requestVKPage(contents, 'status', [], AbortSignal.timeout(12000))
       if (
         revision !== this.vkCheckRevision ||
         contents.isDestroyed() ||
@@ -99,7 +89,8 @@ export class VKSessionManager {
         this.finishVKCheck({ state: 'unknown', message: 'Статус не подтверждён по странице VK.' })
         return
       }
-      if (signals.personalLibrary) {
+      if (signals.signInForm) this.personalAudioURL = null
+      if (signals.personalLibrary && !signals.signInForm) {
         const url = new URL(contents.getURL())
         if (
           url.protocol === 'https:' &&
@@ -108,15 +99,7 @@ export class VKSessionManager {
         )
           this.personalAudioURL = `${url.origin}${url.pathname}?section=all`
       }
-      this.finishVKCheck(
-        classifyVKPage(
-          signals as {
-            personalLibrary: boolean
-            signInForm: boolean
-            pageError: boolean
-          },
-        ),
-      )
+      this.finishVKCheck(classifyVKPage(signals))
     } catch {
       if (
         revision === this.vkCheckRevision &&
@@ -125,8 +108,6 @@ export class VKSessionManager {
       ) {
         this.finishVKCheck({ state: 'error', message: 'Не удалось проверить страницу VK.' })
       }
-    } finally {
-      clearTimeout(timeout)
     }
   }
 
@@ -148,11 +129,7 @@ export class VKSessionManager {
   public openVK(): void {
     if (this.vkWindow && !this.vkWindow.isDestroyed()) {
       this.vkWindow.focus()
-      if (
-        this.vkView &&
-        !this.vkView.webContents.isLoadingMainFrame() &&
-        this.vkNavigationURL === null
-      ) {
+      if (this.vkView && this.vkNavigationURL === null && this.vkView.webContents.getURL()) {
         void this.checkVKPage(this.vkView.webContents)
       }
       return
@@ -175,6 +152,7 @@ export class VKSessionManager {
     this.vkView = new WebContentsView({
       webPreferences: {
         partition: 'persist:vkspot-vk',
+        preload: vkPagePreload,
         backgroundThrottling: false,
         sandbox: true,
         contextIsolation: true,
@@ -189,7 +167,7 @@ export class VKSessionManager {
         if (!this.vkExtracting) this.beginVKCheck()
       }
     })
-    contents.on('did-finish-load', () => {
+    contents.on('dom-ready', () => {
       if (contents !== this.vkView?.webContents || contents.isDestroyed()) return
       this.vkNavigationURL = null
       void this.checkVKPage(contents)

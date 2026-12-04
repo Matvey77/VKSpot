@@ -20,7 +20,7 @@ VKSpot — Electron 44 / Node.js 24, React 19 и локальная SQLite (`nod
   - `integrations/spotify/` — `api.ts` (Web API и квоты), `oauth-pkce.ts` (OAuth 2.0 PKCE и `safeStorage`), `browser.ts` (встроенный веб-плеер) и `browser-dom.ts` (чтение выдачи в изолированном мире);
   - `integrations/vk/` — `session.ts`, `status.ts`, `audio.ts`, `audio-page.ts` и `vk-session-policy.ts` (идемпотентные запреты разрешений и загрузок для сессии VK);
   - `platform/` — диалоги/файлы (`files.ts`) и прокси/сеть (`network.ts`).
-- `src/preload/` — единственная типизированная граница main/renderer (`contextBridge`, `IpcInvokeMap` / `IpcEventMap`).
+- `src/preload/index.ts` предоставляет типизированный Bridge интерфейсу VKSpot. В окнах VK отдельный `vk-page.ts` выполняет команды плеера и проверки подключения в изолированном контексте. Каждая команда получает собственный порт для ответа.
 - `src/renderer/src/` — оболочка (`app/`), локальная реплика и изолированные черновики (`state/useAppState.ts`, `state/replica.ts`, `state/drafts.ts`), переиспользуемые компоненты (`components/`), экраны-функции (`features/`, таблица и инспектор) и стили (`styles/`).
 - `resources/` — скрипты интеграций и ресурсы; `tests/` — `unit/`, `e2e/` и `fixtures/`; `tools/` — локальные разработческие утилиты.
 

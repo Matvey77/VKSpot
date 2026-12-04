@@ -12,6 +12,9 @@ export default defineConfig({
   },
   preload: {
     build: {
+      rollupOptions: {
+        input: { index: 'src/preload/index.ts', 'vk-page': 'src/preload/vk-page.ts' },
+      },
       externalizeDeps: false,
       minify: 'esbuild',
       target: 'node24',

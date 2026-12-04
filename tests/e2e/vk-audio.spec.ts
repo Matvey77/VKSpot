@@ -25,15 +25,20 @@ async function fixture(
   options: Parameters<typeof vkAudioPage>[0] = {},
   html = vkAudioPage(options),
   landingHtml = '<a data-testid="AudioCatalog_Tabs_Tab_all" href="https://vk.ru/audios42?section=all">Моя музыка</a><aside>Recommendations</aside>',
+  holdPath?: string,
 ) {
   await app.evaluate(
-    async ({ session }, { html, wav, landingHtml }) => {
+    async ({ session }, { html, wav, landingHtml, holdPath }) => {
       Reflect.set(globalThis, '__vkAudioRequests', [])
+      const gate = new Promise<void>((release) =>
+        Reflect.set(globalThis, '__vkReleaseRequest', release),
+      )
       const vkSession = session.fromPartition('persist:vkspot-vk')
       if (vkSession.protocol.isProtocolHandled('https')) vkSession.protocol.unhandle('https')
-      await vkSession.protocol.handle('https', (request) => {
+      await vkSession.protocol.handle('https', async (request) => {
         const url = new URL(request.url)
         Reflect.get(globalThis, '__vkAudioRequests').push(request.url)
+        if (url.pathname === holdPath) await gate
         if (url.pathname === '/vkspot-fixture.wav')
           return new Response(new Uint8Array(wav), { headers: { 'content-type': 'audio/wav' } })
         return new Response(url.pathname === '/audio' ? landingHtml : html, {
@@ -41,19 +46,187 @@ async function fixture(
         })
       })
     },
-    { html, wav: Array.from(silentWav()), landingHtml },
+    { html, wav: Array.from(silentWav()), landingHtml, holdPath },
   )
 }
 
-async function playback() {
+async function waitForRequest(path: string) {
+  await expect
+    .poll(() =>
+      app.evaluate(
+        (_electron, path) =>
+          (Reflect.get(globalThis, '__vkAudioRequests') as string[]).some(
+            (url) => new URL(url).pathname === path,
+          ),
+        path,
+      ),
+    )
+    .toBe(true)
+}
+
+test('an unfinished catalog image does not delay a synthetic ID-less track or connection status', async () => {
+  const image = '<img src="https://vk.com/unfinished-cover.png">'
+  await fixture(
+    {},
+    vkAudioPage() + image,
+    image +
+      '<a data-testid="AudioCatalog_Tabs_Tab_all" href="https://vk.ru/audios42?section=all">Моя музыка</a>',
+    '/unfinished-cover.png',
+  )
+  const page = await app.firstWindow()
+  await page.getByRole('button', { name: 'Подключения', exact: true }).click()
+  await page.getByRole('button', { name: 'Открыть VK', exact: true }).click()
+  await waitForRequest('/unfinished-cover.png')
+  await expect(
+    page.locator('.connections-grid > section').first().locator('.status-badge'),
+  ).toHaveText('Подключён', { timeout: 5000 })
+
+  const result = await page.evaluate(() =>
+    window.vkspot.playVKTrack({
+      artist: 'Synthetic Artist',
+      title: 'Original (Live)',
+      duration: 223,
+    }),
+  )
+  expect(result).toMatchObject({ ok: true, value: { playing: true } })
+  expect(await playback()).toMatchObject({
+    clicked: [112],
+    wrong: false,
+    paused: false,
+    readyState: 'interactive',
+  })
+})
+
+test('an unfinished personal-library image does not delay a synthetic ID-less track', async () => {
+  await fixture(
+    {},
+    vkAudioPage() + '<img src="https://vk.ru/unfinished-cover.png">',
+    undefined,
+    '/unfinished-cover.png',
+  )
+  const page = await app.firstWindow()
+  const result = await page.evaluate(() =>
+    window.vkspot.playVKTrack({
+      artist: 'Synthetic Artist',
+      title: 'Original (Live)',
+      duration: 223,
+    }),
+  )
+  expect(result).toMatchObject({ ok: true, value: { playing: true } })
+  await waitForRequest('/unfinished-cover.png')
+  expect(await playback()).toMatchObject({
+    clicked: [112],
+    wrong: false,
+    paused: false,
+    readyState: 'interactive',
+  })
+})
+
+test('a pending login-page image keeps the visible sign-in badge and playback asks for VK login', async () => {
+  const loginPage =
+    '<!doctype html><meta charset="utf-8"><h1>Вход ВКонтакте</h1><form action="/login"><input type="password" aria-label="Пароль"></form><img src="https://vk.ru/unfinished-cover.png">'
+  await fixture({}, loginPage, loginPage, '/unfinished-cover.png')
+  const page = await app.firstWindow()
+  await page.getByRole('button', { name: 'Подключения', exact: true }).click()
+  await page.getByRole('button', { name: 'Открыть VK', exact: true }).click()
+  await waitForRequest('/unfinished-cover.png')
+  await expect(
+    page.locator('.connections-grid > section').first().locator('.status-badge'),
+  ).toHaveText('Требуется вход', { timeout: 5000 })
+
+  await page.evaluate(() =>
+    window.vkspot.importCollection({
+      name: 'VK pending login fixture',
+      origin: 'Synthetic',
+      completeness: { expected: 1, status: 'verified-count', message: 'Test only' },
+      tracks: [{ artist: 'Synthetic Artist', title: 'Original (Live)', duration: 223 }],
+    } as never),
+  )
+  await openLibrary(page)
+  await page.getByRole('row', { name: 'Запись 1: Original (Live)', exact: true }).click()
+  const inspector = page.locator('.inspector')
+  await inspector.getByRole('button', { name: 'Слушать оригинал VK', exact: true }).click()
+  await expect(inspector.getByRole('alert')).toContainText('Войди в VK', { timeout: 10000 })
+})
+
+test('cancelling a delayed personal-library document allows a retry after it becomes available', async () => {
+  await fixture({}, vkAudioPage(), undefined, '/audios42')
+  const page = await app.firstWindow()
+  await page.evaluate(() => {
+    Reflect.set(
+      window,
+      '__delayedDocumentPlay',
+      window.vkspot.playVKTrack({
+        artist: 'Synthetic Artist',
+        title: 'Original (Live)',
+        duration: 223,
+      }),
+    )
+  })
+  await waitForRequest('/audios42')
+  expect(await page.evaluate(() => window.vkspot.pauseVKTrack())).toMatchObject({
+    ok: true,
+    value: { playing: false },
+  })
+  expect(await page.evaluate(() => Reflect.get(window, '__delayedDocumentPlay'))).toMatchObject({
+    ok: true,
+    value: { playing: false },
+  })
+  await app.evaluate(() => Reflect.get(globalThis, '__vkReleaseRequest')())
+  expect(
+    await page.evaluate(() =>
+      window.vkspot.playVKTrack({
+        artist: 'Synthetic Artist',
+        title: 'Original (Live)',
+        duration: 223,
+      }),
+    ),
+  ).toMatchObject({ ok: true, value: { playing: true } })
+  expect(await playback()).toMatchObject({ clicked: [112], wrong: false })
+})
+
+test('a genuinely stalled VK document fails at the 20-second navigation deadline', async () => {
+  test.setTimeout(30000)
+  await fixture({}, vkAudioPage(), undefined, '/audios42')
+  const page = await app.firstWindow()
+  const result = await page.evaluate(async () => {
+    const started = Date.now()
+    const playback = await window.vkspot.playVKTrack({
+      artist: 'Synthetic Artist',
+      title: 'Original (Live)',
+      duration: 223,
+    })
+    return { playback, elapsed: Date.now() - started }
+  })
+  expect(result.playback).toMatchObject({
+    ok: true,
+    value: { playing: false, error: expect.stringContaining('не загрузилась за 20 секунд') },
+  })
+  expect(result.elapsed).toBeGreaterThanOrEqual(19500)
+  expect(result.elapsed).toBeLessThan(26000)
+})
+
+async function playback(): Promise<{
+  clicked: number[]
+  wrong: boolean
+  paused: boolean
+  time: number
+  readyState: string
+} | null> {
   return app.evaluate(async ({ webContents }) => {
     const view = webContents
       .getAllWebContents()
       .find((item) => !item.isDestroyed() && item.getURL().startsWith('https://vk.ru/audios42'))
     return view
-      ? view.executeJavaScript(
-          '(() => { const audio = document.querySelector("audio"); return audio ? { clicked: window.__clicked, wrong: window.__wrong, paused: audio.paused, time: audio.currentTime } : null })()',
-        )
+      ? (view.mainFrame.executeJavaScript(
+          '(() => { const audio = document.querySelector("audio"); return audio ? { clicked: window.__clicked, wrong: window.__wrong, paused: audio.paused, time: audio.currentTime, readyState: document.readyState } : null })()',
+        ) as Promise<{
+          clicked: number[]
+          wrong: boolean
+          paused: boolean
+          time: number
+          readyState: string
+        } | null>)
       : null
   })
 }
@@ -81,8 +254,9 @@ test('original without ID at position 113 plays from the personal virtual librar
   await expect(inspector.getByRole('button', { name: 'Пауза VK', exact: true })).toBeVisible({
     timeout: 20000,
   })
-  expect(await playback()).toMatchObject({ clicked: [112], wrong: false, paused: false })
-  expect((await playback()).time).toBeGreaterThan(0.15)
+  const playbackState = await playback()
+  expect(playbackState).toMatchObject({ clicked: [112], wrong: false, paused: false })
+  expect(playbackState?.time).toBeGreaterThan(0.15)
   expect(
     await app.evaluate(async ({ webContents }) => {
       const view = webContents

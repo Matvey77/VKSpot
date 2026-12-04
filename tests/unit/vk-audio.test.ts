@@ -1,46 +1,48 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
 
-const { mockWebContents, webContentsListeners, windowListeners, state } = vi.hoisted(() => {
-  const state = {
-    url: '',
-    link: 'https://vk.ru/audios42?section=all',
-    signIn: false,
-    result: { playing: true } as { playing: boolean; error?: string },
-  }
-  const webContentsListeners = new Map<string, Array<(...args: unknown[]) => void>>()
-  const windowListeners = new Map<string, Array<(...args: unknown[]) => void>>()
-  const mockSession = {
-    setPermissionRequestHandler: vi.fn(),
-    setPermissionCheckHandler: vi.fn(),
-    on: vi.fn(),
-  }
-  const mockWebContents = {
-    session: mockSession,
-    getUserAgent: vi.fn(() => 'Mozilla/5.0 Chrome/130 Electron/44'),
-    setUserAgent: vi.fn(),
-    isDestroyed: vi.fn(() => false),
-    setAudioMuted: vi.fn(),
-    on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
-      const list = webContentsListeners.get(event) ?? []
-      list.push(listener)
-      webContentsListeners.set(event, list)
-    }),
-    setWindowOpenHandler: vi.fn(),
-    getURL: vi.fn(() => state.url),
-    isLoadingMainFrame: vi.fn(() => false),
-    stop: vi.fn(),
-    loadURL: vi.fn(async (address: string) => {
-      state.url = address
-    }),
-    executeJavaScriptInIsolatedWorld: vi.fn(),
-    close: vi.fn(),
-  }
-  return { mockWebContents, webContentsListeners, windowListeners, state }
-})
+const { mockWebContents, windowListeners, state, pageAction, windowOptions } = await vi.hoisted(
+  async () => {
+    const { EventEmitter } = await import('node:events')
+    const pageAction =
+      vi.fn<(contents: unknown, action: string, args: unknown[]) => Promise<unknown>>()
+    const windowOptions = vi.fn()
+    const state = {
+      url: '',
+      link: 'https://vk.ru/audios42?section=all',
+      signIn: false,
+      result: { playing: true } as { playing: boolean; error?: string },
+    }
+    const windowListeners = new Map<string, Array<(...args: unknown[]) => void>>()
+    const mockSession = {
+      setPermissionRequestHandler: vi.fn(),
+      setPermissionCheckHandler: vi.fn(),
+      on: vi.fn(),
+    }
+    const mockWebContents = Object.assign(new EventEmitter(), {
+      session: mockSession,
+      getUserAgent: vi.fn(() => 'Mozilla/5.0 Chrome/130 Electron/44'),
+      setUserAgent: vi.fn(),
+      isDestroyed: vi.fn(() => false),
+      setAudioMuted: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+      getURL: vi.fn(() => state.url),
+      isLoadingMainFrame: vi.fn(() => false),
+      stop: vi.fn(),
+      loadURL: vi.fn(async (address: string) => {
+        state.url = address
+      }),
+      close: vi.fn(),
+    })
+    return { mockWebContents, windowListeners, state, pageAction, windowOptions }
+  },
+)
 
 vi.mock('electron', () => ({
   BrowserWindow: class {
+    constructor(options: unknown) {
+      windowOptions(options)
+    }
     webContents = mockWebContents
     once = vi.fn((event: string, listener: (...args: unknown[]) => void) => {
       const list = windowListeners.get(event) ?? []
@@ -50,6 +52,11 @@ vi.mock('electron', () => ({
     isDestroyed = vi.fn(() => false)
     destroy = vi.fn(() => mockWebContents.close())
   },
+}))
+
+vi.mock('../../src/main/integrations/vk/page-client', () => ({
+  vkPagePreload: 'vk-page.js',
+  requestVKPage: pageAction,
 }))
 
 import {
@@ -63,7 +70,7 @@ const host = () =>
   ({ isDestroyed: () => false, once: vi.fn(), off: vi.fn() }) as unknown as BrowserWindow
 beforeEach(() => {
   vi.clearAllMocks()
-  webContentsListeners.clear()
+  mockWebContents.removeAllListeners()
   windowListeners.clear()
   state.url = ''
   state.link = 'https://vk.ru/audios42?section=all'
@@ -72,15 +79,13 @@ beforeEach(() => {
   mockWebContents.loadURL.mockImplementation(async (address: string) => {
     state.url = address
   })
-  mockWebContents.executeJavaScriptInIsolatedWorld.mockImplementation(
-    async (_world, scripts: { code: string }[]) => {
-      if (scripts[0].code.includes('function readVKLibraryLink')) {
-        return { link: state.link, signIn: state.signIn }
-      }
-      if (scripts[0].code.includes('function playVKLibraryTrack')) return state.result
-      return undefined
-    },
-  )
+  pageAction.mockImplementation(async (_contents, action) => {
+    if (action === 'library') {
+      return { link: state.link, signIn: state.signIn }
+    }
+    if (action === 'play') return state.result
+    return undefined
+  })
 })
 
 describe('VK audio personal-library navigation', () => {
@@ -92,16 +97,22 @@ describe('VK audio personal-library navigation', () => {
       'https://vk.com/audio',
       'https://vk.ru/audios42?section=all',
     ])
-    expect(
-      mockWebContents.executeJavaScriptInIsolatedWorld.mock.calls.every(
-        ([world]) => world === 1003,
-      ),
-    ).toBe(true)
-    const script = mockWebContents.executeJavaScriptInIsolatedWorld.mock.calls
-      .map(([, scripts]) => scripts[0].code)
-      .join('\n')
-    expect(script).not.toContain('getAudioPlayer')
-    expect(script).not.toContain('cookies')
+    expect(windowOptions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        webPreferences: expect.objectContaining({
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          preload: 'vk-page.js',
+        }),
+      }),
+    )
+    expect(pageAction).toHaveBeenCalledWith(
+      mockWebContents,
+      'play',
+      [{ ...track, volume: 80 }],
+      expect.any(AbortSignal),
+    )
     expect(await player.pause()).toEqual({ playing: false })
     expect(await player.resume()).toEqual({ playing: true })
     player.close()
@@ -121,27 +132,23 @@ describe('VK audio personal-library navigation', () => {
     const player = new VKAudioPlayer(host)
     expect(await player.play({ artist: 'Artist', title: 'Title' })).toEqual(state.result)
     expect(await player.resume()).toEqual({ playing: false })
-    const last = mockWebContents.executeJavaScriptInIsolatedWorld.mock.lastCall?.[1][0].code
-    expect(last).toContain('function stopVKAudioPage')
-    expect(last).not.toContain('.play(')
+    expect(pageAction.mock.lastCall?.[1]).toBe('stop')
   })
 
   it('a newer request cancels the older result and serializes page navigation', async () => {
     let finish!: (result: { playing: boolean }) => void
     let calls = 0
-    mockWebContents.executeJavaScriptInIsolatedWorld.mockImplementation(
-      async (_world, scripts: { code: string }[]) => {
-        if (scripts[0].code.includes('function readVKLibraryLink')) return state.link
-        if (scripts[0].code.includes('function playVKLibraryTrack')) {
-          if (++calls === 1)
-            return new Promise((resolve) => {
-              finish = resolve
-            })
-          return { playing: true }
-        }
-        return undefined
-      },
-    )
+    pageAction.mockImplementation(async (_contents, action) => {
+      if (action === 'library') return { link: state.link, signIn: false }
+      if (action === 'play') {
+        if (++calls === 1)
+          return new Promise((resolve) => {
+            finish = resolve
+          })
+        return { playing: true }
+      }
+      return undefined
+    })
     const player = new VKAudioPlayer(host)
     const first = player.play({ artist: 'Artist', title: 'First' })
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
@@ -192,7 +199,7 @@ describe('VK audio personal-library navigation', () => {
       playing: false,
       error: 'Войди в VK в разделе «Подключения» и открой «Моя музыка».',
     })
-    expect(mockWebContents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledTimes(1)
+    expect(pageAction).toHaveBeenCalledTimes(1)
   })
 
   it('resets playing and currentKey on render-process-gone so the same track can play again', async () => {
@@ -200,17 +207,13 @@ describe('VK audio personal-library navigation', () => {
     const track = { artist: 'Artist', title: 'Track', duration: 180, position: 1 }
     expect(await player.play(track)).toEqual({ playing: true })
 
-    const crashHandlers = webContentsListeners.get('render-process-gone') ?? []
-    expect(crashHandlers.length).toBeGreaterThan(0)
     state.url = ''
-    crashHandlers.forEach((handler) => handler({}, { reason: 'crashed', exitCode: 1 }))
+    mockWebContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
     expect(mockWebContents.close).toHaveBeenCalledOnce()
 
     // If playing/currentKey had not been cleared, calling play(track) again would call pause() instead.
     expect(await player.play(track)).toEqual({ playing: true })
-    const playCalls = mockWebContents.executeJavaScriptInIsolatedWorld.mock.calls.filter(
-      ([, scripts]) => scripts[0].code.includes('function playVKLibraryTrack'),
-    )
+    const playCalls = pageAction.mock.calls.filter(([, action]) => action === 'play')
     expect(playCalls).toHaveLength(2)
     expect(mockWebContents.loadURL).toHaveBeenCalledTimes(4)
     player.close()
@@ -234,22 +237,20 @@ describe('VK audio personal-library navigation', () => {
 
   it('settles immediately and avoids deadlock when pause destroys the window during stopPage', async () => {
     let hung = false
-    mockWebContents.executeJavaScriptInIsolatedWorld.mockImplementation(
-      async (_world, scripts: { code: string }[]) => {
-        if (scripts[0].code.includes('function readVKLibraryLink')) {
-          return { link: state.link, signIn: state.signIn }
+    pageAction.mockImplementation(async (_contents, action) => {
+      if (action === 'library') {
+        return { link: state.link, signIn: state.signIn }
+      }
+      if (action === 'stop') {
+        if (!hung) {
+          hung = true
+          return new Promise(() => {})
         }
-        if (scripts[0].code.includes('function stopVKAudioPage')) {
-          if (!hung) {
-            hung = true
-            return new Promise(() => {})
-          }
-          return undefined
-        }
-        if (scripts[0].code.includes('function playVKLibraryTrack')) return state.result
         return undefined
-      },
-    )
+      }
+      if (action === 'play') return state.result
+      return undefined
+    })
     const player = new VKAudioPlayer(host)
     const first = player.play({ artist: 'Artist', title: 'First' })
     await vi.waitFor(() => expect(hung).toBe(true))
@@ -284,19 +285,17 @@ describe('VK audio personal-library navigation', () => {
 
   it('settles immediately when pause interrupts a hanging library probe', async () => {
     let hung = false
-    mockWebContents.executeJavaScriptInIsolatedWorld.mockImplementation(
-      async (_world, scripts: { code: string }[]) => {
-        if (scripts[0].code.includes('function readVKLibraryLink')) {
-          if (!hung) {
-            hung = true
-            return new Promise(() => {})
-          }
-          return { link: state.link, signIn: state.signIn }
+    pageAction.mockImplementation(async (_contents, action) => {
+      if (action === 'library') {
+        if (!hung) {
+          hung = true
+          return new Promise(() => {})
         }
-        if (scripts[0].code.includes('function playVKLibraryTrack')) return state.result
-        return undefined
-      },
-    )
+        return { link: state.link, signIn: state.signIn }
+      }
+      if (action === 'play') return state.result
+      return undefined
+    })
     const player = new VKAudioPlayer(host)
     const first = player.play({ artist: 'Artist', title: 'First' })
     await vi.waitFor(() => expect(hung).toBe(true))
@@ -318,7 +317,7 @@ describe('VK audio personal-library navigation', () => {
     player.close()
   })
 
-  it('clamps volume, applies DOM volume in isolated world 1003, and respects mute and pause state', async () => {
+  it('clamps volume, applies DOM volume in the isolated VK preload, and respects mute and pause state', async () => {
     const player = new VKAudioPlayer(host)
     expect(await player.setVolume(140)).toEqual({ volume: 100 })
     expect(mockWebContents.setAudioMuted).not.toHaveBeenCalled()
@@ -331,11 +330,9 @@ describe('VK audio personal-library navigation', () => {
 
     expect(await player.setVolume(42)).toEqual({ volume: 42 })
     expect(mockWebContents.setAudioMuted).toHaveBeenLastCalledWith(false)
-    const volumeScripts = mockWebContents.executeJavaScriptInIsolatedWorld.mock.calls.filter(
-      ([world, scripts]) => world === 1003 && scripts[0].code.includes('function setVKAudioVolume'),
-    )
-    expect(volumeScripts.length).toBeGreaterThanOrEqual(2)
-    expect(volumeScripts[volumeScripts.length - 1][1][0].code).toContain('(42)')
+    const volumes = pageAction.mock.calls.filter(([, action]) => action === 'volume')
+    expect(volumes.length).toBeGreaterThanOrEqual(2)
+    expect(volumes.at(-1)?.[2]).toEqual([42])
 
     expect(await player.pause()).toEqual({ playing: false })
     mockWebContents.setAudioMuted.mockClear()
@@ -371,25 +368,55 @@ describe('VK audio personal-library navigation', () => {
     player.close()
   })
 
+  it('reopens the canonical address when a saved personal library redirects to the default tab', async () => {
+    const player = new VKAudioPlayer(host, () => state.link)
+    mockWebContents.loadURL.mockImplementationOnce(async () => {
+      state.url = 'https://vk.ru/audios42'
+    })
+    expect(await player.play({ artist: 'Artist', title: 'Track' })).toEqual({ playing: true })
+    expect(mockWebContents.loadURL.mock.calls.map(([url]) => url)).toEqual([state.link, state.link])
+    player.close()
+  })
+
+  it('waits for hydrated library cues and never starts playback on a blank personal URL', async () => {
+    vi.useFakeTimers()
+    const personal = state.link
+    const player = new VKAudioPlayer(host, () => personal)
+    try {
+      state.link = ''
+      const blank = player.play({ artist: 'Artist', title: 'Blank' })
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(await blank).toMatchObject({
+        playing: false,
+        error: expect.stringContaining('20 секунд'),
+      })
+      expect(pageAction.mock.calls.some(([, action]) => action === 'play')).toBe(false)
+      const retry = player.play({ artist: 'Artist', title: 'Hydrated' })
+      await vi.advanceTimersByTimeAsync(7000)
+      state.link = personal
+      await vi.advanceTimersByTimeAsync(150)
+      expect(await retry).toEqual({ playing: true })
+    } finally {
+      player.close()
+      vi.useRealTimers()
+    }
+  })
+
   it('monitors active playback and auto-stops when VK advances to another track', async () => {
     vi.useFakeTimers()
     try {
       const states: unknown[] = []
       let inspectPhase: 'playing' | 'other-track' = 'playing'
-      mockWebContents.executeJavaScriptInIsolatedWorld.mockImplementation(
-        async (_world, scripts: { code: string }[]) => {
-          const code = scripts[0].code
-          if (code.includes('function readVKLibraryLink'))
-            return { link: state.link, signIn: false }
-          if (code.includes('function playVKLibraryTrack')) return { playing: true }
-          if (code.includes('function inspectVKPlaybackState')) {
-            return inspectPhase === 'playing'
-              ? { status: 'playing', elapsed: 12, duration: 180 }
-              : { status: 'other-track', elapsed: null, duration: null }
-          }
-          return undefined
-        },
-      )
+      pageAction.mockImplementation(async (_contents, action) => {
+        if (action === 'library') return { link: state.link, signIn: false }
+        if (action === 'play') return { playing: true }
+        if (action === 'inspect') {
+          return inspectPhase === 'playing'
+            ? { status: 'playing', elapsed: 12, duration: 180 }
+            : { status: 'other-track', elapsed: null, duration: null }
+        }
+        return undefined
+      })
       const player = new VKAudioPlayer(
         host,
         () => null,
@@ -409,9 +436,7 @@ describe('VK audio personal-library navigation', () => {
       await vi.advanceTimersByTimeAsync(1000)
       expect(states).toContainEqual(expect.objectContaining({ status: 'ended' }))
       expect(mockWebContents.setAudioMuted).toHaveBeenLastCalledWith(true)
-      const stopCalls = mockWebContents.executeJavaScriptInIsolatedWorld.mock.calls.filter(
-        ([, s]) => s[0].code.includes('function stopVKAudioPage'),
-      )
+      const stopCalls = pageAction.mock.calls.filter(([, action]) => action === 'stop')
       expect(stopCalls.length).toBeGreaterThanOrEqual(2)
       player.close()
       expect(states[states.length - 1]).toEqual({ status: 'idle' })
@@ -422,16 +447,13 @@ describe('VK audio personal-library navigation', () => {
 
   it('fast-resumes the same paused track without full reload and falls back when bar does not match', async () => {
     let allowFastResume = true
-    mockWebContents.executeJavaScriptInIsolatedWorld.mockImplementation(
-      async (_world, scripts: { code: string }[]) => {
-        const code = scripts[0].code
-        if (code.includes('function readVKLibraryLink')) return { link: state.link, signIn: false }
-        if (code.includes('function playVKLibraryTrack')) return { playing: true }
-        if (code.includes('function resumeVKAudioPage')) return { playing: allowFastResume }
-        if (code.includes('function seekVKAudioPage')) return { ok: true }
-        return undefined
-      },
-    )
+    pageAction.mockImplementation(async (_contents, action) => {
+      if (action === 'library') return { link: state.link, signIn: false }
+      if (action === 'play') return { playing: true }
+      if (action === 'resume') return { playing: allowFastResume }
+      if (action === 'seek') return { ok: true }
+      return undefined
+    })
     const player = new VKAudioPlayer(host)
     const track = { artist: 'Artist', title: 'Track', duration: 180, position: 5 }
     expect(await player.play(track)).toEqual({ playing: true })
@@ -441,17 +463,13 @@ describe('VK audio personal-library navigation', () => {
     const loadsBeforeResume = mockWebContents.loadURL.mock.calls.length
     expect(await player.play(track)).toEqual({ playing: true })
     expect(mockWebContents.loadURL).toHaveBeenCalledTimes(loadsBeforeResume)
-    const resumeCalls = mockWebContents.executeJavaScriptInIsolatedWorld.mock.calls.filter(
-      ([, s]) => s[0].code.includes('function resumeVKAudioPage'),
-    )
+    const resumeCalls = pageAction.mock.calls.filter(([, action]) => action === 'resume')
     expect(resumeCalls).toHaveLength(1)
 
     await player.pause()
     allowFastResume = false
     expect(await player.play(track)).toEqual({ playing: true })
-    const fullCalls = mockWebContents.executeJavaScriptInIsolatedWorld.mock.calls.filter(([, s]) =>
-      s[0].code.includes('function playVKLibraryTrack'),
-    )
+    const fullCalls = pageAction.mock.calls.filter(([, action]) => action === 'play')
     expect(fullCalls).toHaveLength(2)
     player.close()
   })

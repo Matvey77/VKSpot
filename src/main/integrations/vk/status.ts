@@ -1,3 +1,4 @@
+import { hasVisibleVKSignInForm } from './audio-page'
 import type { VKStatus } from '../../../shared/model'
 
 export type VKPageSignals = {
@@ -52,11 +53,11 @@ export function readVKPageSignals(): Promise<VKPageSignals> {
       ),
     ].some((section) => visible(section) && hasVisibleRows(section))
 
-    const libraryTab = [
+    const libraryTabs = [
       ...document.querySelectorAll(
         '[role="tab"], .ui_tab, .vkuiTabsItem, a[href*="/audio"], [data-testid*="Tab"]',
       ),
-    ].some((tab) => {
+    ].filter((tab) => {
       if (!visible(tab)) return false
       const text = tab.textContent?.trim().toLocaleLowerCase() ?? ''
       return ['моя музыка', 'мои аудиозаписи', 'my music', 'my audio'].includes(text)
@@ -97,12 +98,7 @@ export function readVKPageSignals(): Promise<VKPageSignals> {
 
     const visibleRowsFound = hasVisibleRows(document.body)
 
-    const signInForm =
-      [...document.querySelectorAll('input[type="password"]')].some(visible) ||
-      [...document.querySelectorAll('form[action]')].some((form) => {
-        const action = form.getAttribute('action')?.toLocaleLowerCase() ?? ''
-        return visible(form) && /login|auth|sign.?in/.test(action)
-      })
+    const signInForm = hasVisibleVKSignInForm()
     const pageError = [
       ...document.querySelectorAll('.error_page, [data-testid*="error"], [role="alert"]'),
     ]
@@ -119,7 +115,12 @@ export function readVKPageSignals(): Promise<VKPageSignals> {
         classicContainer ||
         (libraryHeading && genericLibraryList) ||
         (isAudioPath && visibleRowsFound) ||
-        (libraryTab && visibleRowsFound) ||
+        (libraryTabs.length > 0 && visibleRowsFound) ||
+        libraryTabs.some((tab) =>
+          /^https:\/\/vk\.(?:com|ru)\/audios-?\d+\/?(?:[?#]|$)/.test(
+            (tab as HTMLAnchorElement).href ?? '',
+          ),
+        ) ||
         (shuffleButton && visibleRowsFound))
 
     return {
