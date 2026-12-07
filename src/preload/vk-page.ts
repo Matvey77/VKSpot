@@ -27,7 +27,7 @@ const actions = {
     (globalThis as { __VKSPOT_AUDIO__?: { message?: string } }).__VKSPOT_AUDIO__?.message,
   observation: readVKSearchEvidence,
   volume: setVKAudioVolume,
-  seek: (seconds: number) => seekVKAudioPage(seconds, helpers),
+  seek: (seconds: number, duration?: number | null) => seekVKAudioPage(seconds, helpers, duration),
 }
 export type VKPageActions = typeof actions
 

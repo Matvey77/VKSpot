@@ -136,17 +136,38 @@ test('inspector triage, hotkeys, bulk auto-pruning, review sub-filters and diff 
     await expect(inspector).toBeVisible()
     await expect(page.locator('.selection-bar')).toHaveCount(0)
 
-    // Diff badges are rendered in candidate card
+    // Diff badges are rendered in candidate card and VK original card shows VK brand icon
     await expect(inspector.locator('.candidate-evidence')).toContainText('Исполнитель ✓')
     await expect(inspector.locator('.candidate-evidence')).toContainText('Название ✓')
     await expect(inspector.locator('.candidate-evidence')).toContainText('Время +7с')
+    await expect(
+      inspector.locator('.inspector-column-vk h3').first().locator('[data-brand="vk"]'),
+    ).toBeVisible()
 
-    // Toggle shortcuts cheat sheet
-    await inspector.getByRole('button', { name: 'Горячие клавиши', exact: true }).click()
-    await expect(inspector.getByRole('region', { name: 'Горячие клавиши разбора' })).toBeVisible()
+    // Shortcuts cheat sheet and inline badges are visible by default with active toggle state
+    const shortcutsToggle = inspector.getByRole('button', { name: 'Горячие клавиши', exact: true })
+    const shortcutsBar = inspector.getByRole('region', { name: 'Горячие клавиши разбора' })
+    await expect(shortcutsToggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(shortcutsBar).toBeVisible()
+    await expect(shortcutsBar).toContainText('Q')
+    await expect(shortcutsBar).toContainText('W')
+    await expect(shortcutsBar).toContainText('E')
+    await expect(inspector.locator('.inspector-decisions .hotkey-hint').first()).toBeVisible()
+
+    // Toggling off hides both shortcuts bar and inline keycap hints and clears active state
+    await shortcutsToggle.click()
+    await expect(shortcutsToggle).toHaveAttribute('aria-pressed', 'false')
+    await expect(shortcutsBar).toHaveCount(0)
+    await expect(inspector.locator('.inspector-decisions .hotkey-hint').first()).toBeHidden()
+
+    // Toggling back on restores active state and hints
+    await shortcutsToggle.click()
+    await expect(shortcutsToggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(shortcutsBar).toBeVisible()
+    await expect(inspector.locator('.inspector-decisions .hotkey-hint').first()).toBeVisible()
 
     // Ensure hotkeys do NOT fire while typing in Working Copy input
-    await inspector.getByLabel('Заметка', { exact: true }).fill('l')
+    await inspector.getByLabel('Заметка', { exact: true }).fill('q')
     await expect(inspector.locator('.inspector-track-heading')).toContainText('Запись №1')
     await inspector.getByLabel('Заметка', { exact: true }).fill('')
     await inspector.locator('.inspector-track-heading h2').focus()
@@ -161,10 +182,10 @@ test('inspector triage, hotkeys, bulk auto-pruning, review sub-filters and diff 
     await page.keyboard.press('KeyK')
     await expect(inspector.locator('.inspector-track-heading')).toContainText('Запись №2')
 
-    // Turn off auto-advance: applying local decision leaves inspector on Запись №2 even though it left 'unresolved',
+    // Turn off auto-advance: applying local decision via KeyQ leaves inspector on Запись №2 even though it left 'unresolved',
     // and clicking 'Следующая запись' moves to Запись №3 (not back to row 1!)
     await inspector.getByLabel('Автопереход к следующей записи', { exact: true }).uncheck()
-    await page.keyboard.press('KeyL')
+    await page.keyboard.press('KeyQ')
     await expect(inspector.locator('.inspector-track-heading')).toContainText('Запись №2')
     await expect(inspector.locator('.destination-state')).toContainText('ожидает привязки')
     await inspector.getByRole('button', { name: 'Следующая запись', exact: true }).click()
@@ -174,20 +195,20 @@ test('inspector triage, hotkeys, bulk auto-pruning, review sub-filters and diff 
     await page.keyboard.press('Control+KeyZ')
     await expect(page.getByRole('row', { name: /Запись 2:/ })).toBeVisible()
 
-    // Re-enable auto-advance and triage Запись №3 -> deferred via KeyD, advances to Запись №4
+    // Re-enable auto-advance and triage Запись №3 -> deferred via KeyW, advances to Запись №4
     await inspector.getByLabel('Автопереход к следующей записи', { exact: true }).check()
-    await page.keyboard.press('KeyD')
+    await page.keyboard.press('KeyW')
     await expect(inspector.locator('.inspector-track-heading')).toContainText('Запись №4')
 
-    // KeyX excludes Запись №4 and advances to Запись №5; Ctrl+Z restores it
-    await page.keyboard.press('KeyX')
+    // KeyE excludes Запись №4 and advances to Запись №5; Ctrl+Z restores it
+    await page.keyboard.press('KeyE')
     await expect(inspector.locator('.inspector-track-heading')).toContainText('Запись №5')
     await page.keyboard.press('Control+KeyZ')
     await expect(page.getByRole('row', { name: /Запись 4:/ })).toBeVisible()
 
-    // With auto-advance off, KeyX excludes Запись №5 and KeyR resets it back to unresolved
+    // With auto-advance off, KeyE excludes Запись №5 and KeyR resets it back to unresolved
     await inspector.getByLabel('Автопереход к следующей записи', { exact: true }).uncheck()
-    await page.keyboard.press('KeyX')
+    await page.keyboard.press('KeyE')
     await expect(inspector.locator('.destination-state')).toContainText('исключена')
     await page.keyboard.press('KeyR')
     await expect(inspector.locator('.destination-state')).toContainText('не выбрано')

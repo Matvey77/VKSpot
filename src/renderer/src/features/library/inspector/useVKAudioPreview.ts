@@ -40,6 +40,9 @@ export function useVKAudioPreview(row: TrackRow, onBeforePlay?: () => void) {
   const [volume, setVolumeState] = useState(() => readStoredVolume(VOLUME_KEY, DEFAULT_VOLUME, 0))
   const requestId = useRef(0)
   const activeRef = useRef(false)
+  const elapsedRef = useRef<number | null>(null)
+  elapsedRef.current = elapsed
+  const seekHoldRef = useRef<{ target: number; until: number } | null>(null)
   const volumeRef = useRef(volume)
   volumeRef.current = volume
   const lastNonZeroRef = useRef(
@@ -58,13 +61,26 @@ export function useVKAudioPreview(row: TrackRow, onBeforePlay?: () => void) {
       api.onVKAudioState((state) => {
         if (state.status === 'playing') {
           if (!activeRef.current) return
-          if (state.elapsed !== undefined) setElapsed(state.elapsed ?? null)
+          if (state.elapsed !== undefined) {
+            const incoming = state.elapsed ?? null
+            const hold = seekHoldRef.current
+            if (hold && Date.now() < hold.until) {
+              if (incoming !== null && Math.abs(incoming - hold.target) <= 3) {
+                seekHoldRef.current = null
+                setElapsed(incoming)
+              }
+            } else {
+              seekHoldRef.current = null
+              setElapsed(incoming)
+            }
+          }
           if (state.duration !== undefined) setDuration(state.duration ?? null)
           return
         }
         if (state.status === 'ended') {
           if (!activeRef.current) return
           activeRef.current = false
+          seekHoldRef.current = null
           setLoading(false)
           setPlaying(false)
           setElapsed(null)
@@ -73,6 +89,7 @@ export function useVKAudioPreview(row: TrackRow, onBeforePlay?: () => void) {
         if (state.status === 'paused' || state.status === 'idle') {
           if (!activeRef.current) return
           activeRef.current = false
+          seekHoldRef.current = null
           setLoading(false)
           setPlaying(false)
           return
@@ -80,6 +97,7 @@ export function useVKAudioPreview(row: TrackRow, onBeforePlay?: () => void) {
         if (state.status === 'error') {
           if (!activeRef.current) return
           activeRef.current = false
+          seekHoldRef.current = null
           setLoading(false)
           setPlaying(false)
           if (state.error) setError(state.error)
@@ -104,6 +122,7 @@ export function useVKAudioPreview(row: TrackRow, onBeforePlay?: () => void) {
   )
 
   useEffect(() => {
+    seekHoldRef.current = null
     setPlaying(false)
     setLoading(false)
     setError(null)
@@ -111,6 +130,7 @@ export function useVKAudioPreview(row: TrackRow, onBeforePlay?: () => void) {
     setDuration(null)
     return () => {
       ++requestId.current
+      seekHoldRef.current = null
       if (activeRef.current) {
         activeRef.current = false
         void api.pauseVKTrack()
@@ -174,6 +194,7 @@ export function useVKAudioPreview(row: TrackRow, onBeforePlay?: () => void) {
 
   const stop = useCallback(async () => {
     ++requestId.current
+    seekHoldRef.current = null
     if (!activeRef.current) return
     activeRef.current = false
     setLoading(false)
@@ -187,11 +208,26 @@ export function useVKAudioPreview(row: TrackRow, onBeforePlay?: () => void) {
 
   const seek = useCallback(async (seconds: number) => {
     const clamped = Math.max(0, Math.round(seconds))
+    const previous = elapsedRef.current
+    const currentRequest = requestId.current
+    seekHoldRef.current = { target: clamped, until: Date.now() + 2000 }
     setElapsed(clamped)
     try {
-      await api.seekVKTrack(clamped)
+      const res = await api.seekVKTrack(clamped)
+      if (currentRequest !== requestId.current) return
+      if (res.ok && res.value.ok) {
+        if (typeof res.value.elapsed === 'number') {
+          seekHoldRef.current = { target: res.value.elapsed, until: Date.now() + 1800 }
+          setElapsed(res.value.elapsed)
+        }
+      } else {
+        seekHoldRef.current = null
+        if (previous !== null) setElapsed(previous)
+      }
     } catch {
-      /* Ignore seek errors if player navigated or closed. */
+      if (currentRequest !== requestId.current) return
+      seekHoldRef.current = null
+      if (previous !== null) setElapsed(previous)
     }
   }, [])
 
@@ -219,7 +255,7 @@ export function useVKAudioPreview(row: TrackRow, onBeforePlay?: () => void) {
       setLoading(false)
       if (res.ok && res.value.playing) {
         setPlaying(true)
-        setDuration(row.source.duration ?? null)
+        setDuration((current) => current ?? row.source.duration ?? null)
       } else {
         activeRef.current = false
         setPlaying(false)

@@ -30,6 +30,7 @@ export class VKAudioPlayer {
   private revision = 0
   private pending: Promise<VKAudioResult> = Promise.resolve({ playing: false })
   private lastTrack: VKAudioTrack | undefined
+  private lastDuration: number | null = null
   private startingRevision: number | undefined
   private cancellation: AbortController | undefined
   private monitorTimer: ReturnType<typeof setInterval> | undefined
@@ -120,11 +121,13 @@ export class VKAudioPlayer {
           await finishPlayback(state.status === 'ended' ? 'natural-end' : 'other-track', state)
         } else if (state.status === 'playing' || state.status === 'advertising') {
           nonPlayingStreak = 0
+          const duration = state.duration ?? this.lastDuration ?? track.duration ?? null
+          if (duration != null) this.lastDuration = duration
           this.onState({
             status: 'playing',
             trackKey: key,
             elapsed: state.elapsed,
-            duration: state.duration ?? track.duration ?? null,
+            duration,
             advertising: state.status === 'advertising',
           })
         } else {
@@ -202,6 +205,7 @@ export class VKAudioPlayer {
       this.cancellation?.abort()
       this.playing = false
       this.currentKey = null
+      this.lastDuration = null
       this.view = null
       return wasActive
     }
@@ -447,7 +451,7 @@ export class VKAudioPlayer {
       Boolean(
         this.view &&
         !this.view.webContents.isDestroyed() &&
-        isExactVKLibraryURL(this.view.webContents.getURL()),
+        vkLibraryURL(this.view.webContents.getURL()) !== null,
       )
 
     this.stopMonitor()
@@ -470,6 +474,7 @@ export class VKAudioPlayer {
     if (!canFastResume) {
       this.currentKey = null
       this.lastTrack = undefined
+      this.lastDuration = null
     }
     const stopped = canFastResume
       ? Promise.resolve(true)
@@ -503,6 +508,8 @@ export class VKAudioPlayer {
               this.playing = true
               this.currentKey = key
               this.lastTrack = track
+              const duration = resumed.duration ?? this.lastDuration ?? track.duration ?? null
+              this.lastDuration = duration
               view.webContents.setAudioMuted(this.volume === 0)
               await this.applyVolume(view, cancellation.signal)
               if (cancelled()) return { playing: false }
@@ -510,7 +517,8 @@ export class VKAudioPlayer {
               this.onState({
                 status: 'playing',
                 trackKey: key,
-                duration: track.duration ?? null,
+                ...(resumed.elapsed !== undefined ? { elapsed: resumed.elapsed } : {}),
+                duration,
               })
               this.startMonitor(view, track, key, revision)
               return { playing: true }
@@ -529,15 +537,42 @@ export class VKAudioPlayer {
         const personal = vkLibraryURL(this.personalLibrary())
         const currentUrl = view.webContents.getURL()
         const canonicalCurrent = vkLibraryURL(currentUrl)
-        const reuse =
-          isExactVKLibraryURL(currentUrl) && (!personal || personal === canonicalCurrent)
-        const hasPersonalContent = await this.openLibrary(
-          view,
-          reuse
-            ? null
-            : (personal ?? canonicalCurrent ?? this.resolvedLibraryURL ?? 'https://vk.com/audio'),
-          cancellation.signal,
+        const sameLibrary = Boolean(
+          canonicalCurrent && (!personal || personal === canonicalCurrent),
         )
+        const exactReuse = sameLibrary && isExactVKLibraryURL(currentUrl)
+        let reuseWarmSearch = false
+        let hasPersonalContent = false
+        if (exactReuse) {
+          hasPersonalContent = await this.openLibrary(view, null, cancellation.signal)
+        } else if (sameLibrary) {
+          try {
+            const probe = await this.execute(view, 'library', [], {
+              signal: cancellation.signal,
+              timeoutMs: 2500,
+            })
+            if (
+              !cancelled() &&
+              probe &&
+              !probe.signIn &&
+              !probe.pageError &&
+              probe.hasSearchInput
+            ) {
+              this.resolvedLibraryURL = canonicalCurrent
+              hasPersonalContent = !!probe.personalContent
+              reuseWarmSearch = true
+            }
+          } catch {
+            /* Fall back to clean personal-library navigation below. */
+          }
+        }
+        if (!exactReuse && !reuseWarmSearch) {
+          hasPersonalContent = await this.openLibrary(
+            view,
+            personal ?? canonicalCurrent ?? this.resolvedLibraryURL ?? 'https://vk.com/audio',
+            cancellation.signal,
+          )
+        }
         if (cancelled()) return { playing: false }
         this.log('library-ready', { network: 'online' })
         const library = this.resolvedLibraryURL
@@ -609,6 +644,8 @@ export class VKAudioPlayer {
           this.playing = true
           this.currentKey = key
           this.lastTrack = track
+          const duration = result.duration ?? track.duration ?? null
+          this.lastDuration = duration
           if (!view.webContents.isDestroyed()) view.webContents.setAudioMuted(this.volume === 0)
           await this.applyVolume(view, cancellation.signal)
           if (cancelled()) return { playing: false }
@@ -619,8 +656,8 @@ export class VKAudioPlayer {
           this.onState({
             status: 'playing',
             trackKey: key,
-            elapsed: 0,
-            duration: track.duration ?? null,
+            elapsed: result.elapsed ?? 0,
+            duration,
           })
           this.startMonitor(view, track, key, revision)
         } else {
@@ -712,14 +749,26 @@ export class VKAudioPlayer {
       : { playing: false }
   }
 
-  async seek(seconds: number): Promise<{ ok: boolean }> {
+  async seek(seconds: number): Promise<{ ok: boolean; elapsed?: number | null }> {
     const view = this.view
     if (!view || view.webContents.isDestroyed() || (!this.playing && !this.currentKey)) {
       return { ok: false }
     }
     try {
-      const res = await this.execute(view, 'seek', [seconds], { timeoutMs: 3000 })
-      return { ok: Boolean(res?.ok) }
+      const duration = this.lastDuration ?? this.lastTrack?.duration ?? null
+      const res = await this.execute(view, 'seek', [seconds, duration], { timeoutMs: 3000 })
+      if (res?.ok && this.playing && this.currentKey) {
+        this.onState({
+          status: 'playing',
+          trackKey: this.currentKey,
+          elapsed: res.elapsed ?? Math.round(seconds),
+          duration,
+        })
+      }
+      return {
+        ok: Boolean(res?.ok),
+        ...(res?.elapsed !== undefined ? { elapsed: res.elapsed } : {}),
+      }
     } catch {
       return { ok: false }
     }
@@ -738,6 +787,7 @@ export class VKAudioPlayer {
     this.playing = false
     this.currentKey = null
     this.lastTrack = undefined
+    this.lastDuration = null
     this.resolvedLibraryURL = null
     const view = this.view
     this.view = null

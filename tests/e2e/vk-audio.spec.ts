@@ -598,7 +598,7 @@ test('2026 data-testid-less VK plays a deep track without ID via "Мои тре�
   })
 
   expect(await play()).toMatchObject({ ok: true, value: { playing: true } })
-  // Second play() sees ?q= in the view URL and reloads clean ?section=all first, resetting page globals.
+  // Second play() fast-resumes the paused track on ?q= without reloading the SPA.
   expect(await inspectView()).toMatchObject({
     personal: ['42_706'],
     global: 0,
@@ -607,6 +607,35 @@ test('2026 data-testid-less VK plays a deep track without ID via "Мои тре�
     miniBtn: 'Приостановить',
     barBtn: 'Пауза',
   })
+  const tokenBeforeSwitch = await app.evaluate(async ({ webContents }) => {
+    const view = webContents
+      .getAllWebContents()
+      .find((item) => item.getURL().startsWith('https://vk.ru/audios42'))!
+    return view.executeJavaScript('({ token: window.__pageToken, resumed: window.__resumedCount })')
+  })
+  expect(tokenBeforeSwitch.resumed).toBe(1)
+
+  // Switching to a different deep track reuses the warm ?q= search page without full reload.
+  expect(
+    await page.evaluate(() =>
+      window.vkspot.playVKTrack({
+        artist: 'Fixture Artist',
+        title: 'Song 650',
+        duration: 223,
+        position: 651,
+      }),
+    ),
+  ).toMatchObject({ ok: true, value: { playing: true } })
+  const tokenAfterSwitch = await app.evaluate(async ({ webContents }) => {
+    const view = webContents
+      .getAllWebContents()
+      .find((item) => item.getURL().startsWith('https://vk.ru/audios42'))!
+    return view.executeJavaScript(
+      '({ token: window.__pageToken, personal: window.__personalClicked })',
+    )
+  })
+  expect(tokenAfterSwitch.token).toBe(tokenBeforeSwitch.token)
+  expect(tokenAfterSwitch.personal).toEqual(['42_706', '42_651'])
   await page.evaluate(() => window.vkspot.pauseVKTrack())
 })
 
@@ -933,4 +962,92 @@ test('fast same-track resume avoids re-search and playlist auto-advance stops VK
   })
   expect(resumeState).toEqual({ resumed: 1, clicks: 1 })
   await inspector.getByRole('button', { name: 'Пауза VK', exact: true }).click()
+})
+
+test('VK seek works across VKUI thumb, percent slider with countdown, custom progress bar, and cover-art bar', async () => {
+  const html = currentVKAudioPage({
+    total: 20,
+    targetIndex: 5,
+    seekSlider: 'vkui-thumb',
+    coverLink: true,
+  })
+  const landing = '<a role="tab" href="https://vk.ru/audios42?section=all">Моя музыка</a>'
+  await fixture({}, html, landing)
+  const page = await app.firstWindow()
+  await page.evaluate(() =>
+    window.vkspot.importCollection({
+      name: 'VK seek fixture',
+      origin: 'Synthetic',
+      completeness: { expected: 1, status: 'verified-count', message: 'Test only' },
+      tracks: [{ artist: 'Synthetic Artist', title: 'Original (Live)', duration: 223 }],
+    } as never),
+  )
+  await openLibrary(page)
+  await page.getByRole('row', { name: 'Запись 1: Original (Live)', exact: true }).click()
+  const inspector = page.locator('.inspector')
+
+  await inspector.getByRole('button', { name: 'Слушать оригинал VK', exact: true }).click()
+  await expect(inspector.getByRole('button', { name: 'Пауза VK', exact: true })).toBeVisible({
+    timeout: 20000,
+  })
+
+  const progressSlider = inspector.getByLabel('Позиция воспроизведения VK', { exact: true })
+  await expect(progressSlider).toBeVisible()
+  await progressSlider.fill('110')
+
+  const readSeek = () =>
+    app.evaluate(async ({ webContents }) => {
+      const view = webContents
+        .getAllWebContents()
+        .find((item) => item.getURL().startsWith('https://vk.ru/audios42'))!
+      return view.executeJavaScript(
+        '({ touched: window.__seekTouched, target: window.__seekTargetSec })',
+      )
+    })
+
+  await expect.poll(async () => (await readSeek()).touched).toBe(true)
+  const vkuiSeek = await readSeek()
+  expect(vkuiSeek.target).toBeGreaterThanOrEqual(105)
+  expect(vkuiSeek.target).toBeLessThanOrEqual(115)
+  // Monitor ticks must keep elapsed forward of the seeked position rather than snapping back to 0.
+  await page.waitForTimeout(1200)
+  expect(Number(await progressSlider.inputValue())).toBeGreaterThanOrEqual(108)
+  await inspector.getByRole('button', { name: 'Пауза VK', exact: true }).click()
+
+  // Percent slider (aria-valuemax="100") + countdown timer + custom non-ARIA progress bar.
+  for (const variant of ['percent', 'custom-bar'] as const) {
+    await fixture(
+      {},
+      currentVKAudioPage({
+        total: 20,
+        targetIndex: 5,
+        countdown: variant === 'percent',
+        seekSlider: variant,
+        coverLink: true,
+      }),
+    )
+    await app.evaluate(async ({ webContents }) => {
+      const view = webContents
+        .getAllWebContents()
+        .find((item) => item.getURL().startsWith('https://vk.ru/audios42'))!
+      await view.loadURL('https://vk.ru/audios42?section=all')
+    })
+    expect(
+      await page.evaluate(() =>
+        window.vkspot.playVKTrack({
+          artist: 'Synthetic Artist',
+          title: 'Original (Live)',
+          duration: 223,
+          position: 6,
+        }),
+      ),
+    ).toMatchObject({ ok: true, value: { playing: true } })
+    const res = await page.evaluate(() => window.vkspot.seekVKTrack(90))
+    expect(res).toMatchObject({ ok: true, value: { ok: true, elapsed: 90 } })
+    const seekInfo = await readSeek()
+    expect(seekInfo.touched).toBe(true)
+    expect(seekInfo.target).toBeGreaterThanOrEqual(85)
+    expect(seekInfo.target).toBeLessThanOrEqual(95)
+    await page.evaluate(() => window.vkspot.pauseVKTrack())
+  }
 })

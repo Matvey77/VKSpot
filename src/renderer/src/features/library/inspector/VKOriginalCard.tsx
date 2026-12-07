@@ -1,16 +1,16 @@
-import type { CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   ExternalLink,
   Loader2,
   Pause,
   Play,
   RotateCcw,
-  ShieldCheck,
   Volume1,
   Volume2,
   VolumeX,
 } from 'lucide-react'
 import { formatDuration as duration } from '../../../../../core/library'
+import { VKIcon } from '../../../components/brand/BrandIcons'
 import { OpenVKReportsButton } from '../../../components/ui/OpenVKReportsButton'
 import type { TrackRow } from '../../../../../shared/types'
 
@@ -52,12 +52,55 @@ export function VKOriginalCard({
     effectiveDuration > 0
   const safeDuration = effectiveDuration ?? 0
   const safeElapsed = Math.min(safeDuration, Math.max(0, Math.round(elapsed ?? 0)))
-  const progressPercent = safeDuration > 0 ? Math.round((safeElapsed / safeDuration) * 100) : 0
+
+  const [draftElapsed, setDraftElapsed] = useState<number | null>(null)
+  const draftElapsedRef = useRef<number | null>(null)
+  const draggingRef = useRef(false)
+  const cleanupDragRef = useRef<(() => void) | null>(null)
+  const onSeekRef = useRef(onSeek)
+  onSeekRef.current = onSeek
+
+  const clearDrag = useCallback(() => {
+    cleanupDragRef.current?.()
+    cleanupDragRef.current = null
+    draggingRef.current = false
+    draftElapsedRef.current = null
+    setDraftElapsed(null)
+  }, [])
+
+  useEffect(() => {
+    clearDrag()
+    return clearDrag
+  }, [row.id, showProgress, clearDrag])
+
+  const startSeekDrag = useCallback(() => {
+    cleanupDragRef.current?.()
+    draggingRef.current = true
+    const finishDrag = () => {
+      cleanupDragRef.current?.()
+      cleanupDragRef.current = null
+      draggingRef.current = false
+      const target = draftElapsedRef.current
+      draftElapsedRef.current = null
+      setDraftElapsed(null)
+      if (target !== null) onSeekRef.current(target)
+    }
+    window.addEventListener('pointerup', finishDrag, { once: true })
+    window.addEventListener('pointercancel', finishDrag, { once: true })
+    cleanupDragRef.current = () => {
+      window.removeEventListener('pointerup', finishDrag)
+      window.removeEventListener('pointercancel', finishDrag)
+    }
+  }, [])
+
+  const displayedElapsed =
+    draftElapsed !== null ? Math.min(safeDuration, Math.max(0, draftElapsed)) : safeElapsed
+  const progressPercent = safeDuration > 0 ? Math.round((displayedElapsed / safeDuration) * 100) : 0
 
   return (
     <div className="inspector-card">
       <h3>
-        <ShieldCheck size={15} aria-hidden="true" />
+        <VKIcon size={17} />
         Оригинал из VK
       </h3>
       <dl>
@@ -144,18 +187,27 @@ export function VKOriginalCard({
       </div>
       {showProgress && (
         <div className="audio-progress-row">
-          <span className="audio-time">{duration(safeElapsed)}</span>
+          <span className="audio-time">{duration(displayedElapsed)}</span>
           <input
             type="range"
             className="audio-progress-slider"
             min={0}
             max={safeDuration}
             step={1}
-            value={safeElapsed}
+            value={displayedElapsed}
             aria-label="Позиция воспроизведения VK"
-            aria-valuetext={`${duration(safeElapsed)} из ${duration(safeDuration)}`}
+            aria-valuetext={`${duration(displayedElapsed)} из ${duration(safeDuration)}`}
             style={{ '--progress-percent': `${progressPercent}%` } as CSSProperties}
-            onChange={(event) => onSeek(Number(event.target.value))}
+            onPointerDown={startSeekDrag}
+            onChange={(event) => {
+              const next = Number(event.target.value)
+              if (draggingRef.current) {
+                draftElapsedRef.current = next
+                setDraftElapsed(next)
+              } else {
+                onSeek(next)
+              }
+            }}
           />
           <span className="audio-time">{duration(safeDuration)}</span>
         </div>

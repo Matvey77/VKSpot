@@ -64,7 +64,7 @@ export type IpcInvokeMap = {
   playVKTrack: { args: [track: VKPlayTrackRequest]; result: { playing: boolean; error?: string } }
   pauseVKTrack: { args: []; result: { playing: boolean } }
   resumeVKTrack: { args: []; result: { playing: boolean } }
-  seekVKTrack: { args: [seconds: number]; result: { ok: boolean } }
+  seekVKTrack: { args: [seconds: number]; result: { ok: boolean; elapsed?: number | null } }
   setVKVolume: { args: [volume: number]; result: { volume: number } }
   loadSpotifyPreview: { args: [trackId: string]; result: SpotifyPreviewResult }
   testProxy: { args: [proxyUrl: string, target?: 'spotify' | 'vk']; result: ProxyTestResult }

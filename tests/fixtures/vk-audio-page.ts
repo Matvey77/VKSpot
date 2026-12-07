@@ -143,7 +143,8 @@ export function currentVKAudioPage(
     hourLong?: boolean
     adBannerText?: string
     adMs?: number
-    seekSlider?: boolean
+    seekSlider?: boolean | 'percent' | 'vkui-thumb' | 'custom-bar'
+    coverLink?: boolean
     showAllBlock?: boolean
     autoAdvanceMs?: number
   } = {},
@@ -158,7 +159,8 @@ export function currentVKAudioPage(
     hourLong: false,
     adBannerText: '',
     adMs: 0,
-    seekSlider: false,
+    seekSlider: false as boolean | 'percent' | 'vkui-thumb' | 'custom-bar',
+    coverLink: false,
     showAllBlock: false,
     autoAdvanceMs: 0,
     ...options,
@@ -169,7 +171,7 @@ export function currentVKAudioPage(
     .toolbar { padding: 8px; display: flex; gap: 8px }
     .row { height: 48px; display: flex; align-items: center }
     .host { display: flex; width: 100%; align-items: center; gap: 12px }
-    .bar { width: 820px; height: 72px; display: flex; align-items: center; gap: 12px }
+    .bar { width: 1120px; height: 72px; display: flex; align-items: center; gap: 12px }
   </style>
   <header>
     <input type="search" placeholder="Поиск" oninput="window.__headerSearchTouched=true">
@@ -194,13 +196,20 @@ export function currentVKAudioPage(
     <button type="button">Предыдущая аудиозапись</button>
     <button type="button" id="bar-toggle">Слушать</button>
     <button type="button">Следующая аудиозапись</button>
+    ${config.coverLink ? '<a id="bar-cover" href="/audio-42_0"><img alt="" width="32" height="32"></a>' : ''}
     <a id="bar-title" href="/audio-42_0"></a>
     <a id="bar-artist" href="/artist/0"></a>
     <span id="bar-timer"></span>
     ${
-      config.seekSlider
-        ? `<div role="slider" id="vk-seek-slider" aria-label="Позиция" aria-valuemin="0" aria-valuemax="223" aria-valuenow="0" style="width:260px;height:12px"></div>`
-        : ''
+      config.seekSlider === 'percent'
+        ? `<div role="slider" id="vk-seek-slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="flex:none;width:260px;height:12px"></div>`
+        : config.seekSlider === 'vkui-thumb'
+          ? `<div id="vk-seek-track" style="flex:none;position:relative;width:260px;height:14px"><div role="slider" id="vk-seek-slider" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0" style="width:16px;height:14px"></div></div>`
+          : config.seekSlider === 'custom-bar'
+            ? `<div id="vk-seek-slider" class="AudioPlayer_progressBar" style="flex:none;width:260px;height:10px;cursor:pointer"><div style="width:5%;height:100%"></div></div>`
+            : config.seekSlider
+              ? `<div role="slider" id="vk-seek-slider" aria-label="Позиция" aria-valuemin="0" aria-valuemax="223" aria-valuenow="0" style="flex:none;width:260px;height:12px"></div>`
+              : ''
     }
     <div role="presentation" style="display:flex;align-items:center;gap:6px">
       <button type="button" id="vk-mute-btn">Выключить звук</button>
@@ -236,17 +245,47 @@ export function currentVKAudioPage(
     window.__vkVolume = 75;
     window.__vkMuted = false;
     window.__seekTouched = false;
+    window.__seekTargetSec = null;
+    window.__pageToken = Math.random().toString(36).slice(2);
     window.__resumedCount = 0;
     window.__autoAdvanced = false;
-    let activeKey = null, playing = false, elapsed = 0, timer = null, adTimer = null, advanceTimer = null, context = null;
+    let activeKey = null, activeMeta = null, playing = false, elapsed = 0, timer = null, adTimer = null, advanceTimer = null, context = null;
     let inAd = false, autoSwitched = false, expandedAll = false;
     let loadedLimit = 100, currentQuery = '';
     const vkMuteBtn = document.querySelector('#vk-mute-btn');
     const vkVolSlider = document.querySelector('#vk-volume-slider');
-    const vkSeekSlider = document.querySelector('#vk-seek-slider');
-    if (vkSeekSlider) {
-      vkSeekSlider.addEventListener('pointerdown', () => { window.__seekTouched = true; });
-      vkSeekSlider.addEventListener('mousedown', () => { window.__seekTouched = true; });
+    const vkSeekTrack = document.querySelector('#vk-seek-track') || document.querySelector('#vk-seek-slider');
+    if (vkSeekTrack) {
+      let draggingSeek = false;
+      const applySeekFromEvent = (event) => {
+        const r = vkSeekTrack.getBoundingClientRect();
+        if (!r.width) return;
+        const ratio = Math.max(0, Math.min(1, (event.clientX - r.left) / r.width));
+        const sec = Math.round(ratio * 223);
+        window.__seekTouched = true;
+        window.__seekTargetSec = sec;
+        elapsed = sec;
+        const sliderEl = document.querySelector('#vk-seek-slider');
+        if (sliderEl) sliderEl.setAttribute('aria-valuenow', String(sec));
+        renderAll();
+      };
+      if (config.seekSlider === 'vkui-thumb') {
+        vkSeekTrack.addEventListener('pointerdown', (event) => {
+          draggingSeek = true;
+          applySeekFromEvent(event);
+        });
+        document.addEventListener('pointermove', (event) => {
+          if (draggingSeek) applySeekFromEvent(event);
+        });
+        document.addEventListener('pointerup', (event) => {
+          if (!draggingSeek) return;
+          draggingSeek = false;
+          applySeekFromEvent(event);
+        });
+      } else {
+        vkSeekTrack.addEventListener('pointerdown', applySeekFromEvent);
+        vkSeekTrack.addEventListener('mousedown', applySeekFromEvent);
+      }
     }
     if (vkMuteBtn) {
       vkMuteBtn.onclick = () => {
@@ -283,7 +322,9 @@ export function currentVKAudioPage(
         const r = rem % 60;
         return '-' + m + ':' + String(r).padStart(2, '0');
       }
-      return '0:' + String(s).padStart(2, '0');
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return m + ':' + String(r).padStart(2, '0');
     }
 
     function makeTrack(index, isTarget) {
@@ -326,6 +367,7 @@ export function currentVKAudioPage(
       if (onGlobal) { window.__globalClicked++; return; }
       if (activeKey === item.key && playing) { stopAudio(); return; }
       activeKey = item.key;
+      activeMeta = item;
       autoSwitched = false;
       playing = true;
       elapsed = 0;
@@ -408,9 +450,11 @@ export function currentVKAudioPage(
         barArtist.textContent = 'Fixture Artist';
         barTimer.textContent = '0:01';
       } else if (activeKey) {
-        miniInfo.textContent = 'Synthetic Artist — Original (Live)';
-        barTitle.textContent = 'Original (Live)';
-        barArtist.textContent = 'Synthetic Artist';
+        const titleText = activeMeta ? (activeMeta.titleMain + (activeMeta.titleSub ? ' ' + activeMeta.titleSub : '')) : 'Original (Live)';
+        const artistText = activeMeta ? activeMeta.artist : 'Synthetic Artist';
+        miniInfo.textContent = artistText + ' — ' + titleText;
+        barTitle.textContent = titleText;
+        barArtist.textContent = artistText;
         barTimer.textContent = formatClock(elapsed);
       }
       miniToggle.textContent = playing ? 'Приостановить' : 'Воспроизвести';
@@ -445,6 +489,9 @@ export function currentVKAudioPage(
       searchBox.replaceChildren();
       const q = currentQuery.toLowerCase();
       const matchesTarget = !config.missing && ('synthetic artist original (live)'.includes(q) || q.includes('original'));
+      const songMatch = q.match(/song\\s*(\\d+)/i);
+      const matchedSongIndex = songMatch ? Number(songMatch[1]) : -1;
+      const matchesSong = matchedSongIndex >= 0 && matchedSongIndex < config.total && matchedSongIndex !== config.targetIndex;
       if (config.showAllBlock && expandedAll) {
         const listWrap = document.createElement('div');
         listWrap.setAttribute('data-testid', 'MusicTracksList');
@@ -452,7 +499,7 @@ export function currentVKAudioPage(
         searchBox.append(listWrap);
         return;
       }
-      if (matchesTarget) {
+      if (matchesTarget || matchesSong) {
         const mySec = document.createElement('section');
         mySec.innerHTML = '<div role="heading">Мои треки <a href="https://vk.ru/audios42?section=all&block=my_audios" id="show-all-my">Показать все</a></div>';
         const showAllLink = mySec.querySelector('#show-all-my');
@@ -464,8 +511,10 @@ export function currentVKAudioPage(
             history.replaceState(null, '', 'https://vk.ru/audios42?q=' + encodeURIComponent(currentQuery) + '&section=all&block=my_audios');
             renderAll();
           };
-        } else {
+        } else if (matchesTarget) {
           mySec.append(buildRow(makeTrack(config.targetIndex, true), false));
+        } else if (matchesSong) {
+          mySec.append(buildRow(makeTrack(matchedSongIndex, false), false));
         }
         searchBox.append(mySec);
       }

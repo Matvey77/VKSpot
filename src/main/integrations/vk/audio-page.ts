@@ -5,12 +5,15 @@ type VKPagePlaybackResult = VKAudioResult & {
   needsCleanReload?: boolean
   evidence?: VKEvidence
   failureReason?: 'sign-in' | 'not-found' | 'search-incomplete' | 'error'
+  elapsed?: number | null
+  duration?: number | null
 }
 
 type ConfirmedPlayback = {
   identity: { id: string; title: string; artist: string }
-  readRow: () => { active: boolean; time: string } | undefined
+  readRow: () => { active: boolean; time: string; node?: HTMLElement } | undefined
   media?: HTMLMediaElement
+  duration: number | null
   elapsed: number | null
   advancedAt: number
 }
@@ -48,6 +51,32 @@ const libraryScopes = [
   '[data-testid="MusicTrackList"]',
 ]
 
+const isElementVisible = (node: Element): boolean => {
+  const style = getComputedStyle(node)
+  return (
+    node.getClientRects().length > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+  )
+}
+
+function findMusicSearchInput(): HTMLInputElement | null {
+  const candidates = [
+    ...document.querySelectorAll<HTMLInputElement>(
+      '[data-testid="MusicSearchInput"], input#audio_search, input.audio_search__input, input[type="search"], input[type="text"]',
+    ),
+  ]
+  return (
+    candidates.find((input) => {
+      if (!isElementVisible(input) || input.disabled || input.readOnly) return false
+      if (input.closest('header, #page_header_cont, [role="banner"]')) return false
+      if (input.matches('[data-testid="MusicSearchInput"], #audio_search, .audio_search__input')) {
+        return true
+      }
+      const hint = `${input.placeholder ?? ''} ${input.getAttribute('aria-label') ?? ''}`
+      return /поиск музыки|поиск аудио|search music|search audio/i.test(hint)
+    }) ?? null
+  )
+}
+
 export function inspectVKLibraryPage() {
   return {
     link: readVKLibraryLink(),
@@ -77,6 +106,7 @@ export function inspectVKLibraryPage() {
     hasLibrary: !!document.querySelector(
       [trackSelector, ...libraryScopes, '[role="dialog"]', 'img[src*="captcha"]'].join(','),
     ),
+    hasSearchInput: Boolean(findMusicSearchInput()),
   }
 }
 
@@ -410,7 +440,7 @@ export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
     const parts = trimmed.replace(/^[−-]/, '').split(':').map(Number)
     if (parts.some((n) => !Number.isFinite(n))) return null
     const seconds = parts.reduce((total, part) => total * 60 + part, 0)
-    if (seconds <= 0) return null
+    if (seconds < 0 || (countdown && seconds === 0)) return null
     return { seconds, countdown }
   }
 
@@ -453,6 +483,63 @@ export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
     )
   }
 
+  const findPlayerBar = (): HTMLElement | null => {
+    const legacyAnchor =
+      firstVisible('[data-testid="AudioPlayerBlock_LayoutGroups"]') ??
+      firstVisible('[data-testid="TopAudioPlayer_TogglePlayAction"]') ??
+      firstVisible('[data-testid="AudioPlayerBlock_AudioTitle"]')
+    if (legacyAnchor) {
+      let box: HTMLElement | null = legacyAnchor
+      let best: HTMLElement | null = legacyAnchor.parentElement ?? legacyAnchor
+      for (let depth = 0; depth < 6 && box; depth++) {
+        const rect = box.getBoundingClientRect()
+        if (rect.height > 180) break
+        if (rect.width >= 300) best = box
+        box = box.parentElement
+      }
+      if (best) return best
+    }
+
+    const classic = firstVisible(
+      '.audio_page_player, .top_audio_player, [data-testid="AudioPlayerBlock"]',
+    )
+    if (classic) return classic
+
+    for (const nav of document.querySelectorAll<HTMLElement>('button, [role="button"]')) {
+      if (!visible(nav) || nav.closest('[aria-label="Аудиоплеер"]')) continue
+      const label = cleanSpaces(`${nav.textContent ?? ''} ${nav.getAttribute('aria-label') ?? ''}`)
+      if (!/^(?:предыдущая аудиозапись|следующая аудиозапись|previous|next)/i.test(label)) continue
+      let box: HTMLElement | null = nav.parentElement
+      for (let depth = 0; depth < 8 && box; depth++) {
+        const rect = box.getBoundingClientRect()
+        if (rect.height > 160) break
+        if (rect.width >= 360) {
+          const hasToggle = [...box.querySelectorAll<HTMLElement>('button, [role="button"]')].some(
+            (btn) => {
+              if (!visible(btn)) return false
+              const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''}`
+              return isPauseButtonLabel(text) || isPlayButtonLabel(text)
+            },
+          )
+          const hasPlayerCues =
+            [...box.querySelectorAll('span, div')].some(
+              (el) =>
+                el.children.length === 0 && clockPattern.test(cleanSpaces(el.textContent ?? '')),
+            ) ||
+            box.querySelector('a') !== null ||
+            [...box.querySelectorAll<HTMLElement>('button, [role="button"]')].some((btn) =>
+              /повторять|перемешку|выключить звук|repeat|shuffle|mute/i.test(
+                `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''}`,
+              ),
+            )
+          if (hasToggle && hasPlayerCues) return box
+        }
+        box = box.parentElement
+      }
+    }
+    return null
+  }
+
   const readPlayerBar = (expected: { title: string; artist: string }) => {
     const legacyAdvert =
       firstVisible('[data-testid="AudioPlayerBlock_Advertising_Title"]') ??
@@ -487,46 +574,11 @@ export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
         barFound: true,
         barMatches: matches,
         toggleButton: legacyToggleEl ?? null,
+        bar: findPlayerBar(),
       }
     }
 
-    let bar: HTMLElement | null = null
-    for (const nav of document.querySelectorAll<HTMLElement>('button, [role="button"]')) {
-      if (!visible(nav) || nav.closest('[aria-label="Аудиоплеер"]')) continue
-      const label = cleanSpaces(`${nav.textContent ?? ''} ${nav.getAttribute('aria-label') ?? ''}`)
-      if (!/^(?:предыдущая аудиозапись|следующая аудиозапись|previous|next)/i.test(label)) continue
-      let box: HTMLElement | null = nav.parentElement
-      for (let depth = 0; depth < 8 && box; depth++) {
-        const rect = box.getBoundingClientRect()
-        if (rect.height > 140) break
-        if (rect.width >= 400) {
-          const hasToggle = [...box.querySelectorAll<HTMLElement>('button, [role="button"]')].some(
-            (btn) => {
-              if (!visible(btn)) return false
-              const text = `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''}`
-              return isPauseButtonLabel(text) || isPlayButtonLabel(text)
-            },
-          )
-          const hasPlayerCues =
-            [...box.querySelectorAll('span, div')].some(
-              (el) =>
-                el.children.length === 0 && clockPattern.test(cleanSpaces(el.textContent ?? '')),
-            ) ||
-            box.querySelector('a') !== null ||
-            [...box.querySelectorAll<HTMLElement>('button, [role="button"]')].some((btn) =>
-              /повторять|перемешку|выключить звук|repeat|shuffle|mute/i.test(
-                `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''}`,
-              ),
-            )
-          if (hasToggle && hasPlayerCues) {
-            bar = box
-            break
-          }
-        }
-        box = box.parentElement
-      }
-      if (bar) break
-    }
+    const bar = findPlayerBar()
 
     const headerMini = firstVisible('[aria-label="Аудиоплеер"]')
     const headerContainer = headerMini?.closest('li, div') ?? headerMini?.parentElement ?? null
@@ -586,13 +638,31 @@ export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
           clockPattern.test(cleanSpaces(el.textContent ?? '')),
       )
       barTimer = clockEls[0]?.textContent?.trim()
-      const barLinks = [...bar.querySelectorAll<HTMLAnchorElement>('a')].filter(visible)
+      const barLinks = [...bar.querySelectorAll<HTMLAnchorElement>('a')].filter(
+        (a) => visible(a) && Boolean(readSpacedText(a)),
+      )
+      const isArtistHref = (href: string) =>
+        /^\/artist\//i.test(href) || /[?&]performer=/i.test(href)
+      const isLibraryNavHref = (href: string) => /^\/audios(?:-?\d+|\b)/i.test(href)
       const titleLink =
         barLinks.find((a) => {
           const href = a.getAttribute('href') ?? ''
-          return /^\/audio(?:-?\d+|[a-f0-9]+)/i.test(href) && !/[?&]performer=/.test(href)
-        }) ?? barLinks[0]
-      const artistLinks = barLinks.filter((a) => a !== titleLink)
+          return /^\/audio(?:-?\d+|[a-f0-9]+)/i.test(href) && !/[?&]performer=/i.test(href)
+        }) ??
+        barLinks.find((a) => {
+          const href = a.getAttribute('href') ?? ''
+          return !isArtistHref(href) && !isLibraryNavHref(href)
+        }) ??
+        barLinks[0]
+      const explicitArtistLinks = barLinks.filter(
+        (a) => a !== titleLink && isArtistHref(a.getAttribute('href') ?? ''),
+      )
+      const artistLinks =
+        explicitArtistLinks.length > 0
+          ? explicitArtistLinks
+          : barLinks.filter(
+              (a) => a !== titleLink && !isLibraryNavHref(a.getAttribute('href') ?? ''),
+            )
       barTitle = readSpacedText(titleLink)
       if (artistLinks.length === 1) {
         barArtist = readSpacedText(artistLinks[0])
@@ -613,18 +683,24 @@ export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
         const nonControlTexts = [...bar.querySelectorAll('span, div, a')]
           .filter(
             (el) =>
-              el.children.length === 0 &&
               visible(el) &&
               !el.closest('button, [role="button"]') &&
+              !el.querySelector('button, [role="button"]') &&
               !clockPattern.test(cleanSpaces(el.textContent ?? '')),
           )
-          .map((el) => normal(el.textContent ?? ''))
-          .filter(Boolean)
-        if (!barTitle && expected.title && nonControlTexts.includes(expected.title)) {
-          barTitle = expected.title
+          .map((el) => readSpacedText(el))
+          .filter((text) => text && !clockPattern.test(text))
+        if (!barTitle && expected.title) {
+          const matchedTitle = nonControlTexts.find((text) =>
+            matchesMeta(text, '', expected.title, ''),
+          )
+          if (matchedTitle) barTitle = matchedTitle
         }
-        if (!barArtist && expected.artist && nonControlTexts.includes(expected.artist)) {
-          barArtist = expected.artist
+        if (!barArtist && expected.artist) {
+          const matchedArtist = nonControlTexts.find((text) =>
+            matchesMeta('', text, '', expected.artist),
+          )
+          if (matchedArtist) barArtist = matchedArtist
         }
       }
       barMatches = matchesMeta(barTitle, barArtist, expected.title, expected.artist)
@@ -665,6 +741,7 @@ export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
       barFound: Boolean(bar || headerMini),
       barMatches: bar ? barMatches : headerMatches,
       toggleButton: bar ? barToggle : headerToggle,
+      bar,
     }
   }
 
@@ -675,9 +752,12 @@ export function createVKAudioHelpers(applyVolumeFn: typeof setVKAudioVolume) {
     firstVisible,
     cleanSpaces,
     normal,
+    looseTitle,
+    looseArtist,
     matchesMeta,
     parseClock,
     readSpacedText,
+    findPlayerBar,
     readPlayerBar,
     applyVolume: applyVolumeFn,
   }
@@ -720,6 +800,8 @@ export async function playVKLibraryTrack(
     visible,
     cleanSpaces,
     normal,
+    looseTitle,
+    matchesMeta,
     parseClock,
     readSpacedText,
     readPlayerBar,
@@ -1030,17 +1112,31 @@ export async function playVKLibraryTrack(
       const exact = items.find((item) => item.id === targetId)
       if (exact) return exact
     }
-    const matches = items.filter(
+    const durationCompatible = (item: ReturnType<typeof rows>[number]) =>
+      playback ||
+      !(track.duration && item.duration) ||
+      Math.abs(track.duration - item.duration) <= 2
+    const exactMatches = items.filter(
       (item) =>
         (!targetId || !item.id) &&
         targetTitle &&
         targetArtist &&
         item.title === targetTitle &&
         item.artist === targetArtist &&
-        (playback ||
-          !(track.duration && item.duration) ||
-          Math.abs(track.duration - item.duration) <= 2),
+        durationCompatible(item),
     )
+    const matches =
+      exactMatches.length > 0
+        ? exactMatches
+        : items.filter(
+            (item) =>
+              (!targetId || !item.id) &&
+              targetTitle &&
+              targetArtist &&
+              looseTitle(item.title) === looseTitle(targetTitle) &&
+              matchesMeta(item.title, item.artist, targetTitle, targetArtist) &&
+              durationCompatible(item),
+          )
     if (matches.length === 1) return matches[0]
     const byPos = matches.find((item) => track.position && item.position === track.position)
     if (byPos) return byPos
@@ -1107,27 +1203,6 @@ export async function playVKLibraryTrack(
     return (document.scrollingElement ?? document.documentElement) as HTMLElement
   }
 
-  const findMusicSearchInput = (): HTMLInputElement | null => {
-    const candidates = [
-      ...document.querySelectorAll<HTMLInputElement>(
-        '[data-testid="MusicSearchInput"], input#audio_search, input.audio_search__input, input[type="search"], input[type="text"]',
-      ),
-    ]
-    return (
-      candidates.find((input) => {
-        if (!visible(input) || input.disabled || input.readOnly) return false
-        if (input.closest('header, #page_header_cont, [role="banner"]')) return false
-        if (
-          input.matches('[data-testid="MusicSearchInput"], #audio_search, .audio_search__input')
-        ) {
-          return true
-        }
-        const hint = `${input.placeholder ?? ''} ${input.getAttribute('aria-label') ?? ''}`
-        return /поиск музыки|поиск аудио|search music|search audio/i.test(hint)
-      }) ?? null
-    )
-  }
-
   const findControlNearSearch = (input: HTMLInputElement, pattern: RegExp): HTMLElement | null => {
     let ancestor: HTMLElement | null = input.parentElement
     for (let depth = 0; depth < 6 && ancestor; depth++) {
@@ -1184,7 +1259,7 @@ export async function playVKLibraryTrack(
     if (found.blocked)
       return fail('VK пометил эту запись как недоступную. Проверь её в «Моей музыке».')
     found.node.scrollIntoView({ block: 'nearest' })
-    await sleep(120)
+    await sleep(50)
     if (cancelled()) return fail('Поиск оригинала VK отменён.')
     const current = choose(rows(activeScope))
     if (!current || !current.node.isConnected) return null
@@ -1214,18 +1289,29 @@ export async function playVKLibraryTrack(
       const row = rows(activeScope?.isConnected ? activeScope : undefined).find(
         (item) => selected(item) && isNodePlaying(item.node),
       )
-      return row && { active: true, time: readRowTime(row.node) }
+      return row && { active: true, time: readRowTime(row.node), node: row.node }
     }
     const confirm = (elapsed: number | null, media?: HTMLMediaElement): VKPagePlaybackResult => {
+      const resolvedDuration =
+        media && Number.isFinite(media.duration) && media.duration > 0
+          ? Math.round(media.duration)
+          : (found.duration ?? current.duration ?? track.duration ?? null)
+      const safeElapsed = elapsed === null ? null : Math.floor(elapsed)
       confirmedPlayback = {
         identity: { id: current.id, title: current.title, artist: current.artist },
         readRow: activeRow,
         media,
+        duration: resolvedDuration,
         elapsed,
         advancedAt: Date.now(),
       }
       searchEvidence = { ...searchEvidence, phase: 'playing', clockAdvanced: true }
-      return { playing: true, evidence: { ...searchEvidence } }
+      return {
+        playing: true,
+        elapsed: safeElapsed,
+        duration: resolvedDuration,
+        evidence: { ...searchEvidence },
+      }
     }
     const alreadyPlayingRow = isNodePlaying(current.node)
     if (!alreadyPlayingRow) {
@@ -1314,7 +1400,7 @@ export async function playVKLibraryTrack(
           }
         }
       }
-      await sleep(150)
+      await sleep(100)
     }
     document.querySelectorAll<HTMLMediaElement>('audio, video').forEach((media) => media.pause())
     if (advertising)
@@ -1328,7 +1414,7 @@ export async function playVKLibraryTrack(
 
   const deadline = track.searchDeadline ?? Date.now() + 45000
   let sawRows = false
-  const readyDeadline = Math.min(deadline, Date.now() + 3000)
+  const readyDeadline = Math.min(deadline, Date.now() + 12000)
   while (Date.now() < readyDeadline) {
     if (cancelled()) return fail('Поиск оригинала VK отменён.')
     if (isVKSignInPage()) return signIn()
@@ -1338,7 +1424,7 @@ export async function playVKLibraryTrack(
       break
     }
     if (findMusicSearchInput()) break
-    await sleep(150)
+    await sleep(100)
   }
 
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -1348,9 +1434,39 @@ export async function playVKLibraryTrack(
     if (played) return played
   }
 
-  searchEvidence = { ...searchEvidence, phase: 'searching' }
-  const searchInput = !track.skipSearch ? findMusicSearchInput() : null
-  if (searchInput && (track.title.trim() || track.artist.trim())) {
+  const captureSearchSnapshot = () => {
+    const mySec = findMyTracksSearchSection()
+    const mySig = mySec
+      ? rows(mySec)
+          .slice(0, 5)
+          .map((item) => `${item.id}|${item.title}|${item.artist}`)
+          .join(';')
+      : ''
+    const globalSig = [...document.querySelectorAll('section')]
+      .filter(
+        (section) =>
+          visible(section) &&
+          /^(?:все треки|все плейлисты|all tracks|all playlists)$/i.test(
+            sectionHeadingText(section),
+          ),
+      )
+      .map((section) => cleanSpaces(section.textContent ?? '').slice(0, 180))
+      .join('|')
+    return `${location.search}::${mySig}::${globalSig}`
+  }
+
+  const hasEmptySearchNotice = () =>
+    [...document.querySelectorAll('section, div, p, span')].some((el) => {
+      if (el.children.length > 0 || !visible(el) || el.closest(excluded)) return false
+      return /(?:ничего не найдено|аудиозаписей не найдено|треков не найдено|nothing found|no tracks found)/i.test(
+        cleanSpaces(el.textContent ?? ''),
+      )
+    })
+
+  let searchAttempted = false
+  const runSearch = async (searchInput: HTMLInputElement): Promise<VKPagePlaybackResult | null> => {
+    searchAttempted = true
+    searchEvidence = { ...searchEvidence, phase: 'searching' }
     const qFull = [track.artist.trim(), track.title.trim()].filter(Boolean).join(' ')
     const qSimplified = qFull
       .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
@@ -1365,9 +1481,10 @@ export async function playVKLibraryTrack(
       if (Date.now() >= searchEnd) break
       if (cancelled()) return fail('Поиск оригинала VK отменён.')
       if (isVKSignInPage()) return signIn()
+      const beforeSnapshot = captureSearchSnapshot()
       searchTouched = true
       setSearchInputValue(searchInput, query)
-      await sleep(150)
+      await sleep(50)
       if (cancelled()) return fail('Поиск оригинала VK отменён.')
       const submitBtn =
         findControlNearSearch(searchInput, /^(?:найти|поиск|search)$/i) ??
@@ -1392,9 +1509,11 @@ export async function playVKLibraryTrack(
           /* Form submission fallback is optional. */
         }
       }
-      await sleep(350)
-      const queryDeadline = Math.min(searchEnd, Date.now() + 8000)
+      const submittedAt = Date.now()
+      await sleep(120)
+      const queryDeadline = Math.min(searchEnd, Date.now() + 6000)
       let globalSeenAt = 0
+      let emptySeenAt = 0
       let expandedMyTracks = false
       while (Date.now() < queryDeadline && Date.now() < deadline) {
         if (cancelled()) return fail('Поиск оригинала VK отменён.')
@@ -1423,12 +1542,14 @@ export async function playVKLibraryTrack(
             if (showAll) {
               expandedMyTracks = true
               showAll.click()
-              await sleep(250)
+              await sleep(200)
               continue
             }
           }
         }
-        if (hasGlobalSearchSection()) {
+        const searchUpdated =
+          captureSearchSnapshot() !== beforeSnapshot || Date.now() - submittedAt >= 1800
+        if (searchUpdated && hasGlobalSearchSection()) {
           sawRows = true
           globalSeenAt ||= Date.now()
           const myItems = mySec ? rows(mySec) : []
@@ -1440,13 +1561,16 @@ export async function playVKLibraryTrack(
             ),
           )
           if (
-            Date.now() - globalSeenAt >= 1500 &&
+            Date.now() - globalSeenAt >= 900 &&
             (!mySec || (myItems.length > 0 && (!hasShowAll || expandedMyTracks)))
           ) {
             break
           }
+        } else if (searchUpdated && !mySec && hasEmptySearchNotice()) {
+          emptySeenAt ||= Date.now()
+          if (Date.now() - emptySeenAt >= 400) break
         }
-        await sleep(150)
+        await sleep(100)
       }
     }
     if (searchTouched) {
@@ -1465,12 +1589,13 @@ export async function playVKLibraryTrack(
           }),
         )
       }
-      const clearDeadline = Math.min(deadline, Date.now() + 2500)
-      while (Date.now() < clearDeadline && hasGlobalSearchSection()) {
+      const hasSearchUrlState = () => /[?&](?:q|block)=/i.test(location.search)
+      const clearDeadline = Math.min(deadline, Date.now() + 2000)
+      while (Date.now() < clearDeadline && (hasGlobalSearchSection() || hasSearchUrlState())) {
         if (cancelled()) return fail('Поиск оригинала VK отменён.')
-        await sleep(150)
+        await sleep(100)
       }
-      if (hasGlobalSearchSection()) {
+      if (hasGlobalSearchSection() || hasSearchUrlState()) {
         return {
           playing: false,
           needsCleanReload: true,
@@ -1478,6 +1603,13 @@ export async function playVKLibraryTrack(
         }
       }
     }
+    return null
+  }
+
+  const searchInput = !track.skipSearch ? findMusicSearchInput() : null
+  if (searchInput && (track.title.trim() || track.artist.trim())) {
+    const searchResult = await runSearch(searchInput)
+    if (searchResult) return searchResult
   }
 
   let scroller: HTMLElement | undefined
@@ -1491,6 +1623,13 @@ export async function playVKLibraryTrack(
   while (Date.now() < deadline) {
     if (cancelled()) return fail('Поиск оригинала VK отменён.')
     if (isVKSignInPage()) return signIn()
+    if (!track.skipSearch && !searchAttempted && (track.title.trim() || track.artist.trim())) {
+      const lateSearch = findMusicSearchInput()
+      if (lateSearch) {
+        const searchResult = await runSearch(lateSearch)
+        if (searchResult) return searchResult
+      }
+    }
     const items = rows()
     const first = items[0]
     const currentScroller = first ? scrollerFor(first.node) : undefined
@@ -1624,7 +1763,7 @@ export function inspectVKPlaybackState(
   const duration =
     media && Number.isFinite(media.duration) && media.duration > 0
       ? Math.round(media.duration)
-      : (expected.duration ?? null)
+      : (confirmed?.duration ?? expected.duration ?? null)
   const consistentPartialBar =
     state.running && state.titleMatch === true && state.artistMatch !== false
   const timer =
@@ -1679,14 +1818,21 @@ export function inspectVKPlaybackState(
 export async function resumeVKAudioPage(
   expected: { artist: string; title: string; duration?: number | null; volume?: number },
   helpers: VKAudioHelpers,
-): Promise<{ playing: boolean }> {
+): Promise<{ playing: boolean; elapsed?: number | null; duration?: number | null }> {
   const { normal, parseClock, readPlayerBar, applyVolume } = helpers
   const target = confirmedPlayback?.identity ?? {
     title: normal(expected.title),
     artist: normal(expected.artist),
   }
+  const resolvedDuration = confirmedPlayback?.duration ?? expected.duration ?? null
   const initial = readPlayerBar(target)
-  if (initial.playerRunning) return { playing: true }
+  if (initial.playerRunning) {
+    return {
+      playing: true,
+      elapsed: confirmedPlayback?.elapsed ?? null,
+      duration: resolvedDuration,
+    }
+  }
   if (!initial.barMatches || !initial.toggleButton) return { playing: false }
 
   if (typeof expected.volume === 'number' && Number.isFinite(expected.volume)) {
@@ -1713,7 +1859,19 @@ export async function resumeVKAudioPage(
           media.readyState >= 2 &&
           media.currentTime > start + 0.08
         ) {
-          return { playing: true }
+          const elapsed = Math.floor(media.currentTime)
+          if (confirmedPlayback) {
+            confirmedPlayback.elapsed = media.currentTime
+            confirmedPlayback.advancedAt = Date.now()
+          }
+          return {
+            playing: true,
+            elapsed,
+            duration:
+              Number.isFinite(media.duration) && media.duration > 0
+                ? Math.round(media.duration)
+                : resolvedDuration,
+          }
         }
       }
       const parsed = current.playerTimer ? parseClock(current.playerTimer) : null
@@ -1726,91 +1884,352 @@ export async function resumeVKAudioPage(
           const delta = parsed.countdown
             ? firstElapsed - parsed.seconds
             : parsed.seconds - firstElapsed
-          if (delta > 0 && delta < 5) return { playing: true }
+          if (delta > 0 && delta < 5) {
+            const elapsed =
+              parsed.countdown && resolvedDuration != null
+                ? Math.max(0, resolvedDuration - parsed.seconds)
+                : parsed.seconds
+            if (confirmedPlayback) {
+              confirmedPlayback.elapsed = elapsed
+              confirmedPlayback.advancedAt = Date.now()
+            }
+            return { playing: true, elapsed, duration: resolvedDuration }
+          }
         } else {
           firstElapsed = parsed.seconds
         }
       }
     }
-    await new Promise((resolve) => setTimeout(resolve, 120))
+    await new Promise((resolve) => setTimeout(resolve, 100))
   }
   return { playing: false }
 }
 
 /** Public DOM only. Seeks the active VK playback position without touching volume sliders. */
-export function seekVKAudioPage(seconds: number, helpers: VKAudioHelpers): { ok: boolean } {
+export function seekVKAudioPage(
+  seconds: number,
+  helpers: VKAudioHelpers,
+  expectedDuration?: number | null,
+): { ok: boolean; elapsed?: number | null } {
   const targetSec = Math.max(0, Number(seconds) || 0)
   for (const media of document.querySelectorAll<HTMLMediaElement>('audio')) {
     if (Number.isFinite(media.duration) && media.duration > 0) {
-      media.currentTime = Math.min(Math.max(0, media.duration - 0.5), targetSec)
-      return { ok: true }
+      const clamped = Math.min(Math.max(0, media.duration - 0.5), targetSec)
+      media.currentTime = clamped
+      if (confirmedPlayback) {
+        confirmedPlayback.elapsed = clamped
+        confirmedPlayback.advancedAt = Date.now()
+      }
+      return { ok: true, elapsed: Math.round(clamped) }
     }
   }
-  const { visible, cleanSpaces, parseClock } = helpers
-  const slider = [
-    ...document.querySelectorAll<HTMLElement>('[role="slider"], input[type="range"]'),
-  ].find((el) => {
-    if (!visible(el)) return false
-    const meta = [
+
+  const { visible, cleanSpaces, parseClock, findPlayerBar } = helpers
+  const elementMeta = (el: Element): string =>
+    [
       el.getAttribute('aria-label') ?? '',
       el.getAttribute('data-testid') ?? '',
-      el.className ?? '',
+      typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '',
       el.id ?? '',
     ].join(' ')
-    if (/volume|громкост|звук/i.test(meta)) return false
-    if (/progress|seek|timeline|duration|перемот|прогресс|позиц|время/i.test(meta)) return true
-    const maxAttr = Number(el.getAttribute('aria-valuemax'))
-    if (Number.isFinite(maxAttr) && maxAttr > 100) return true
-    return el.getBoundingClientRect().width > 180
-  })
-  if (!slider) return { ok: false }
-  let maxSeconds = Number(slider.getAttribute('aria-valuemax'))
-  if (!Number.isFinite(maxSeconds) || maxSeconds <= 1) {
-    const bar =
-      slider.closest('[class*="player" i], [data-testid*="Player" i]') ?? slider.parentElement
-    if (bar) {
-      const clocks = [...bar.querySelectorAll('span, div')]
-        .filter((el) => el.children.length === 0 && visible(el))
-        .map((el) => parseClock(cleanSpaces(el.textContent ?? '')))
-        .filter((c): c is { seconds: number; countdown: boolean } => Boolean(c && !c.countdown))
-      if (clocks.length) maxSeconds = Math.max(...clocks.map((c) => c.seconds))
+
+  const isVolumeControl = (el: HTMLElement): boolean => {
+    const meta = elementMeta(el)
+    if (/volume|громкост|звук/i.test(meta)) return true
+    if (/progress|seek|timeline|duration|перемот|прогресс|позиц|время/i.test(meta)) return false
+    if (el.closest('[data-testid*="Volume" i], [class*="volume" i]')) return true
+    let parent = el.parentElement
+    for (let depth = 0; depth < 2 && parent; depth++) {
+      const rect = parent.getBoundingClientRect()
+      if (rect.width > 0 && rect.width <= 260) {
+        const hasMute = [...parent.querySelectorAll<HTMLElement>('button, [role="button"]')].some(
+          (btn) =>
+            /выключить звук|включить звук|без звука|mute|unmute/i.test(
+              cleanSpaces(`${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''}`),
+            ),
+        )
+        if (hasMute) return true
+      }
+      parent = parent.parentElement
+    }
+    return false
+  }
+
+  type SeekTarget = {
+    track: HTMLElement
+    rangeInput: HTMLInputElement | null
+    ariaNode: HTMLElement
+  }
+
+  const resolveSeekTarget = (el: HTMLElement): SeekTarget | null => {
+    if (isVolumeControl(el)) return null
+    if (el.tagName === 'INPUT' && (el as HTMLInputElement).type === 'range') {
+      const input = el as HTMLInputElement
+      const rect = input.getBoundingClientRect()
+      if (visible(input) && rect.width >= 60) {
+        return { track: input, rangeInput: input, ariaNode: input }
+      }
+      // Visually hidden native input inside a custom VKUI Slider.
+      let ancestor = input.parentElement
+      for (let depth = 0; depth < 4 && ancestor; depth++) {
+        if (isVolumeControl(ancestor)) return null
+        const ancRect = ancestor.getBoundingClientRect()
+        if (visible(ancestor) && ancRect.width >= 80 && ancRect.height <= 48) {
+          return { track: ancestor, rangeInput: input, ariaNode: input }
+        }
+        ancestor = ancestor.parentElement
+      }
+      return visible(input) ? { track: input, rangeInput: input, ariaNode: input } : null
+    }
+
+    if (!visible(el)) return null
+    let track = el
+    const rect = el.getBoundingClientRect()
+    // VKUI Slider puts role="slider" on the narrow thumb; climb to its interactive track.
+    if (rect.width > 0 && rect.width < 80) {
+      let ancestor = el.parentElement
+      for (let depth = 0; depth < 4 && ancestor; depth++) {
+        if (isVolumeControl(ancestor)) break
+        const ancRect = ancestor.getBoundingClientRect()
+        if (ancRect.height > 48 || ancRect.width >= window.innerWidth * 0.95) break
+        if (ancRect.width >= 100 && ancRect.width > rect.width * 2) {
+          track = ancestor
+        }
+        ancestor = ancestor.parentElement
+      }
+    }
+    const nestedRange =
+      track.querySelector<HTMLInputElement>('input[type="range"]') ??
+      el.querySelector<HTMLInputElement>('input[type="range"]')
+    return {
+      track,
+      rangeInput: nestedRange && !isVolumeControl(nestedRange) ? nestedRange : null,
+      ariaNode: el,
     }
   }
-  if (!Number.isFinite(maxSeconds) || maxSeconds <= 0) return { ok: false }
-  const ratio = Math.max(0, Math.min(1, targetSec / maxSeconds))
-  if (slider.tagName === 'INPUT' && (slider as HTMLInputElement).type === 'range') {
-    const input = slider as HTMLInputElement
+
+  const pickWidest = (targets: SeekTarget[]): SeekTarget | null => {
+    if (!targets.length) return null
+    return targets.sort((a, b) => {
+      const aExplicit = /progress|seek|timeline|duration|перемот|прогресс|позиц|время/i.test(
+        `${elementMeta(a.ariaNode)} ${elementMeta(a.track)}`,
+      )
+      const bExplicit = /progress|seek|timeline|duration|перемот|прогресс|позиц|время/i.test(
+        `${elementMeta(b.ariaNode)} ${elementMeta(b.track)}`,
+      )
+      if (aExplicit !== bExplicit) return aExplicit ? -1 : 1
+      return b.track.getBoundingClientRect().width - a.track.getBoundingClientRect().width
+    })[0]
+  }
+
+  const findSeekInContainer = (
+    container: HTMLElement,
+    allowStructural: boolean,
+  ): SeekTarget | null => {
+    const ariaCandidates = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[role="slider"], input[type="range"], [role="progressbar"]',
+      ),
+    ]
+      .map(resolveSeekTarget)
+      .filter((t): t is SeekTarget => {
+        if (!t) return false
+        const rect = t.track.getBoundingClientRect()
+        return rect.width >= 40 && rect.height > 0
+      })
+    const pickedAria = pickWidest(ariaCandidates)
+    if (pickedAria) return pickedAria
+
+    const namedTracks = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-testid*="Progress" i], [data-testid*="Seek" i], [data-testid*="Timeline" i], .audio_page_player_progress_slider, .top_audio_player_progress, [class*="progress" i], [class*="timeline" i], [class*="slider" i]',
+      ),
+    ]
+      .filter((el) => {
+        if (!visible(el) || isVolumeControl(el)) return false
+        if (el.closest('button, a') || el.querySelector('button, a')) return false
+        const rect = el.getBoundingClientRect()
+        return rect.width >= 100 && rect.height >= 2 && rect.height <= 44
+      })
+      .map(resolveSeekTarget)
+      .filter((t): t is SeekTarget => Boolean(t))
+    const pickedNamed = pickWidest(namedTracks)
+    if (pickedNamed) return pickedNamed
+
+    if (allowStructural) {
+      const structural = [...container.querySelectorAll<HTMLElement>('div, span')]
+        .filter((el) => {
+          if (!visible(el) || isVolumeControl(el)) return false
+          if (el.closest('button, a') || el.querySelector('button, a')) return false
+          if (cleanSpaces(el.textContent ?? '')) return false
+          const rect = el.getBoundingClientRect()
+          if (rect.width < 140 || rect.height < 2 || rect.height > 32) return false
+          if (getComputedStyle(el).cursor === 'pointer') return true
+          return [...el.querySelectorAll<HTMLElement>('div, span')].some((child) => {
+            const style = child.getAttribute('style') ?? ''
+            return /width\s*:\s*\d|scaleX|translateX/i.test(style)
+          })
+        })
+        .map(resolveSeekTarget)
+        .filter((t): t is SeekTarget => Boolean(t))
+      const pickedStructural = pickWidest(structural)
+      if (pickedStructural) return pickedStructural
+    }
+    return null
+  }
+
+  const bar = findPlayerBar()
+  let target: SeekTarget | null = null
+  if (bar) {
+    target = findSeekInContainer(bar, true)
+    if (!target) {
+      bar.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }))
+      bar.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      target = findSeekInContainer(bar, true)
+    }
+  }
+  if (!target) {
+    const activeNode = confirmedPlayback?.readRow()?.node
+    if (activeNode && activeNode.isConnected) {
+      target = findSeekInContainer(activeNode, false)
+      if (!target) {
+        activeNode.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }))
+        activeNode.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+        target = findSeekInContainer(activeNode, false)
+      }
+    }
+  }
+  if (!target) {
+    const docCandidates = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[role="slider"], input[type="range"], [role="progressbar"]',
+      ),
+    ]
+      .map(resolveSeekTarget)
+      .filter((t): t is SeekTarget => {
+        if (!t) return false
+        const meta = `${elementMeta(t.ariaNode)} ${elementMeta(t.track)}`
+        if (/progress|seek|timeline|duration|перемот|прогресс|позиц|время/i.test(meta)) return true
+        const maxAttr = Number(t.ariaNode.getAttribute('aria-valuemax'))
+        if (Number.isFinite(maxAttr) && maxAttr > 100) return true
+        return t.track.getBoundingClientRect().width > 180
+      })
+    target = pickWidest(docCandidates)
+  }
+  if (!target) return { ok: false }
+
+  const knownDuration =
+    expectedDuration && Number.isFinite(expectedDuration) && expectedDuration > 0
+      ? expectedDuration
+      : confirmedPlayback?.duration && confirmedPlayback.duration > 0
+        ? confirmedPlayback.duration
+        : null
+  let effectiveDuration = knownDuration
+  if (!effectiveDuration) {
+    const ariaMax = Number(
+      target.ariaNode.getAttribute('aria-valuemax') ??
+        target.track.getAttribute('aria-valuemax') ??
+        '',
+    )
+    if (Number.isFinite(ariaMax) && ariaMax > 100) {
+      effectiveDuration = ariaMax
+    } else {
+      const clockScope =
+        bar ??
+        target.track.closest('[class*="player" i], [data-testid*="Player" i]') ??
+        target.track.parentElement
+      const clocks = clockScope
+        ? [...clockScope.querySelectorAll('span, div')]
+            .filter((el) => el.children.length === 0 && visible(el))
+            .map((el) => parseClock(cleanSpaces(el.textContent ?? '')))
+            .filter((c): c is { seconds: number; countdown: boolean } =>
+              Boolean(c && !c.countdown && c.seconds > 0),
+            )
+        : []
+      if (clocks.length >= 2) {
+        effectiveDuration = Math.max(...clocks.map((c) => c.seconds))
+      } else if (Number.isFinite(ariaMax) && ariaMax > 1) {
+        effectiveDuration = ariaMax
+      } else if (clocks.length === 1) {
+        effectiveDuration = clocks[0].seconds
+      }
+    }
+  }
+  if (!effectiveDuration || !Number.isFinite(effectiveDuration) || effectiveDuration <= 0) {
+    return { ok: false }
+  }
+
+  const maxSeekable = Math.max(0, effectiveDuration - 0.5)
+  const clampedTarget = Math.min(maxSeekable, targetSec)
+  const ratio =
+    clampedTarget <= 0 ? 0 : Math.max(0, Math.min(0.995, clampedTarget / effectiveDuration))
+
+  const applyRangeInput = (input: HTMLInputElement, r: number) => {
     const min = Number.isFinite(Number(input.min)) && input.min !== '' ? Number(input.min) : 0
     const max =
-      Number.isFinite(Number(input.max)) && input.max !== '' ? Number(input.max) : maxSeconds
-    const value = min + (max - min) * ratio
+      Number.isFinite(Number(input.max)) && input.max !== ''
+        ? Number(input.max)
+        : effectiveDuration!
+    const value = min + (max - min) * r
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
     if (setter) setter.call(input, String(value))
     else input.value = String(value)
     input.dispatchEvent(new Event('input', { bubbles: true }))
     input.dispatchEvent(new Event('change', { bubbles: true }))
-    return { ok: true }
   }
-  const rect = slider.getBoundingClientRect()
-  if (rect.width <= 0) return { ok: false }
-  const x = rect.left + rect.width * ratio
-  const y = rect.top + rect.height / 2
-  const downOpts = {
-    bubbles: true,
-    cancelable: true,
-    clientX: x,
-    clientY: y,
-    button: 0,
-    buttons: 1,
-    pointerId: 1,
-    pointerType: 'mouse',
-    isPrimary: true,
+
+  if (target.track.tagName === 'INPUT' && (target.track as HTMLInputElement).type === 'range') {
+    applyRangeInput(target.track as HTMLInputElement, ratio)
+  } else {
+    let rect = target.track.getBoundingClientRect()
+    if (rect.bottom < 0 || rect.top > window.innerHeight) {
+      target.track.scrollIntoView({ block: 'nearest' })
+      rect = target.track.getBoundingClientRect()
+    }
+    if (rect.width <= 0) {
+      if (!target.rangeInput) return { ok: false }
+      applyRangeInput(target.rangeInput, ratio)
+    } else {
+      const x = Math.round(rect.left + Math.max(1, Math.min(rect.width - 1, rect.width * ratio)))
+      const y = Math.round(rect.top + rect.height / 2)
+      const prevRangeVal = target.rangeInput?.value
+      const hoverOpts = {
+        view: window,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+      }
+      const downOpts = {
+        ...hoverOpts,
+        bubbles: true,
+        button: 0,
+        buttons: 1,
+      }
+      const upOpts = { ...downOpts, buttons: 0 }
+      target.track.dispatchEvent(new PointerEvent('pointerenter', { ...hoverOpts, bubbles: false }))
+      target.track.dispatchEvent(new MouseEvent('mouseenter', { ...hoverOpts, bubbles: false }))
+      target.track.dispatchEvent(new PointerEvent('pointerover', { ...hoverOpts, bubbles: true }))
+      target.track.dispatchEvent(new MouseEvent('mouseover', { ...hoverOpts, bubbles: true }))
+      target.track.dispatchEvent(new PointerEvent('pointerdown', downOpts))
+      target.track.dispatchEvent(new MouseEvent('mousedown', downOpts))
+      target.track.dispatchEvent(new PointerEvent('pointermove', downOpts))
+      target.track.dispatchEvent(new MouseEvent('mousemove', downOpts))
+      target.track.dispatchEvent(new PointerEvent('pointerup', upOpts))
+      target.track.dispatchEvent(new MouseEvent('mouseup', upOpts))
+      target.track.dispatchEvent(new MouseEvent('click', upOpts))
+      if (target.rangeInput && target.rangeInput.value === prevRangeVal) {
+        applyRangeInput(target.rangeInput, ratio)
+      }
+    }
   }
-  const upOpts = { ...downOpts, buttons: 0 }
-  slider.dispatchEvent(new PointerEvent('pointerdown', downOpts))
-  slider.dispatchEvent(new MouseEvent('mousedown', downOpts))
-  slider.dispatchEvent(new PointerEvent('pointerup', upOpts))
-  slider.dispatchEvent(new MouseEvent('mouseup', upOpts))
-  slider.dispatchEvent(new MouseEvent('click', upOpts))
-  return { ok: true }
+
+  const appliedSec = Math.round(clampedTarget)
+  if (confirmedPlayback) {
+    confirmedPlayback.elapsed = appliedSec
+    confirmedPlayback.advancedAt = Date.now()
+  }
+  return { ok: true, elapsed: appliedSec }
 }

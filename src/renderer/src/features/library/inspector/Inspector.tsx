@@ -263,38 +263,38 @@ export function Inspector({
               type="button"
               disabled={busy || modified}
               aria-pressed={row.working.destination === 'unresolved' && row.working.localPending}
-              title="Нужен локальный файл (L)"
+              title="Нужен локальный файл (Q)"
               onClick={() => void onQuickDecision(DECISION_PATCHES.localPending, { advance: true })}
             >
               <FileAudio size={14} aria-hidden="true" />
               Нужен локальный файл
               <kbd className="hotkey-hint" aria-hidden="true">
-                L
+                Q
               </kbd>
             </button>
             <button
               type="button"
               disabled={busy || modified}
               aria-pressed={row.working.destination === 'unresolved' && row.working.reviewDeferred}
-              title="Разобрать позже (D)"
+              title="Разобрать позже (W)"
               onClick={() => void onQuickDecision(DECISION_PATCHES.defer, { advance: true })}
             >
               <Clock size={14} aria-hidden="true" />
               Разобрать позже
               <kbd className="hotkey-hint" aria-hidden="true">
-                D
+                W
               </kbd>
             </button>
             <button
               type="button"
               disabled={busy}
-              title="Исключить (X)"
+              title="Исключить (E)"
               onClick={() => void onQuickDecision(DECISION_PATCHES.exclude, { advance: true })}
             >
               <Ban size={14} aria-hidden="true" />
               Исключить
               <kbd className="hotkey-hint" aria-hidden="true">
-                X
+                E
               </kbd>
             </button>
           </>
@@ -302,13 +302,13 @@ export function Inspector({
           <button
             type="button"
             disabled={busy}
-            title="Вернуть в перенос (X)"
+            title="Вернуть в перенос (E)"
             onClick={() => void onQuickDecision(DECISION_PATCHES.restore, { advance: false })}
           >
             <ListPlus size={14} aria-hidden="true" />
             Вернуть в перенос
             <kbd className="hotkey-hint" aria-hidden="true">
-              X
+              E
             </kbd>
           </button>
         )}
@@ -540,7 +540,7 @@ export function Inspector({
       ref={setAsideRef}
       role={isOverlay ? 'dialog' : undefined}
       aria-modal={isOverlay ? true : undefined}
-      className={`inspector ${layout === 'parallel' ? 'layout-parallel' : 'layout-sequential'}`}
+      className={`inspector ${layout === 'parallel' ? 'layout-parallel' : 'layout-sequential'} ${showShortcuts ? '' : 'shortcuts-hidden'}`.trim()}
       aria-label={`Разбор записи ${row.position}`}
       onKeyDown={handleKeyDown}
       style={width ? { width: `${width}px` } : undefined}
@@ -589,7 +589,9 @@ export function Inspector({
             </IconButton>
           </div>
           <IconButton
+            className={`inspector-shortcuts-toggle ${showShortcuts ? 'active' : ''}`.trim()}
             title="Горячие клавиши"
+            aria-pressed={showShortcuts}
             aria-expanded={showShortcuts}
             onClick={onToggleShortcuts}
           >
@@ -632,13 +634,13 @@ export function Inspector({
             <kbd>1</kbd>–<kbd>5</kbd> вариант Spotify
           </span>
           <span>
-            <kbd>L</kbd> нужен файл
+            <kbd>Q</kbd> нужен файл
           </span>
           <span>
-            <kbd>D</kbd> на потом
+            <kbd>W</kbd> на потом
           </span>
           <span>
-            <kbd>X</kbd> исключить
+            <kbd>E</kbd> исключить
           </span>
           <span>
             <kbd>R</kbd> сброс

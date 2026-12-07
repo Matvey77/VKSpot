@@ -30,6 +30,7 @@ import { useLibraryRows } from './useLibraryRows'
 import { useInspectorLayout } from './inspector/useInspectorLayout'
 
 const AUTO_ADVANCE_KEY = 'vkspot_auto_advance'
+const SHOW_SHORTCUTS_KEY = 'vkspot_show_shortcuts'
 
 function readAutoAdvance(): boolean {
   try {
@@ -42,6 +43,22 @@ function readAutoAdvance(): boolean {
 function saveAutoAdvance(value: boolean): void {
   try {
     localStorage.setItem(AUTO_ADVANCE_KEY, String(value))
+  } catch {
+    /* Optional preference. */
+  }
+}
+
+function readShowShortcuts(): boolean {
+  try {
+    return localStorage.getItem(SHOW_SHORTCUTS_KEY) !== 'false'
+  } catch {
+    return true
+  }
+}
+
+function saveShowShortcuts(value: boolean): void {
+  try {
+    localStorage.setItem(SHOW_SHORTCUTS_KEY, String(value))
   } catch {
     /* Optional preference. */
   }
@@ -122,7 +139,7 @@ export function LibraryView({
   const [reviewReason, setReviewReason] = useState<'all' | ReviewReason>('all')
   const [sort, setSort] = useState<LibrarySort>('vk')
   const [autoAdvance, setAutoAdvance] = useState(readAutoAdvance)
-  const [showShortcuts, setShowShortcuts] = useState(false)
+  const [showShortcuts, setShowShortcuts] = useState(readShowShortcuts)
   const vkToggleRef = useRef<(() => void) | null>(null)
   const spotifyToggleRef = useRef<(() => void) | null>(null)
   const lastFocusedIndexRef = useRef(-1)
@@ -215,7 +232,11 @@ export function LibraryView({
   }, [])
 
   const handleToggleShortcuts = useCallback(() => {
-    setShowShortcuts((current) => !current)
+    setShowShortcuts((current) => {
+      const next = !current
+      saveShowShortcuts(next)
+      return next
+    })
   }, [])
 
   const closeInspector = useCallback(() => {
@@ -378,7 +399,8 @@ export function LibraryView({
       return
     }
 
-    if (event.altKey || isEditableEventTarget(event.target)) return
+    if (event.ctrlKey || event.metaKey || event.altKey || isEditableEventTarget(event.target))
+      return
     if (!focused) return
 
     if (event.code === 'ArrowDown' || event.code === 'KeyJ') {
@@ -416,21 +438,21 @@ export function LibraryView({
       return
     }
 
-    if (event.code === 'KeyL') {
+    if (event.code === 'KeyQ') {
       if (!focused.working.excluded && !isRowDraftModified(focused)) {
         event.preventDefault()
         void handleInspectorDecision(DECISION_PATCHES.localPending, { advance: true })
       }
       return
     }
-    if (event.code === 'KeyD') {
+    if (event.code === 'KeyW') {
       if (!focused.working.excluded && !isRowDraftModified(focused)) {
         event.preventDefault()
         void handleInspectorDecision(DECISION_PATCHES.defer, { advance: true })
       }
       return
     }
-    if (event.code === 'KeyX') {
+    if (event.code === 'KeyE') {
       event.preventDefault()
       void handleInspectorDecision(
         focused.working.excluded ? DECISION_PATCHES.restore : DECISION_PATCHES.exclude,

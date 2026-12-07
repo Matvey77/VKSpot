@@ -459,6 +459,12 @@ describe('VK audio personal-library navigation', () => {
     const track = { artist: 'Artist', title: 'Track', duration: 180, position: 5 }
     expect(await player.play(track)).toEqual({ playing: true })
     expect(await player.seek(45)).toEqual({ ok: true })
+    expect(pageAction).toHaveBeenCalledWith(
+      mockWebContents,
+      'seek',
+      [45, 180],
+      expect.any(AbortSignal),
+    )
     await player.pause()
 
     const loadsBeforeResume = mockWebContents.loadURL.mock.calls.length
@@ -472,6 +478,47 @@ describe('VK audio personal-library navigation', () => {
     expect(await player.play(track)).toEqual({ playing: true })
     const fullCalls = pageAction.mock.calls.filter(([, action]) => action === 'play')
     expect(fullCalls).toHaveLength(2)
+    player.close()
+  })
+
+  it('reuses a warm personal-library view with ?q= when a search input is mounted and fast-resumes on ?q=', async () => {
+    const states: unknown[] = []
+    pageAction.mockImplementation(async (_contents, action) => {
+      if (action === 'library') {
+        return { link: state.link, signIn: false, hasSearchInput: true, personalContent: true }
+      }
+      if (action === 'play') return { playing: true, elapsed: 1, duration: 195 }
+      if (action === 'resume') return { playing: true, elapsed: 24, duration: 195 }
+      if (action === 'seek') return { ok: true, elapsed: 90 }
+      return undefined
+    })
+    const player = new VKAudioPlayer(
+      host,
+      () => 'https://vk.ru/audios42?section=all',
+      () => {},
+      (s) => states.push(s),
+    )
+    const first = { artist: 'Artist', title: 'First', duration: 195, position: 10 }
+    expect(await player.play(first)).toEqual({ playing: true })
+    expect(mockWebContents.loadURL).toHaveBeenCalledTimes(1)
+
+    // Simulate VK updating the URL with ?q= during search, then pausing and resuming the same track.
+    state.url = 'https://vk.ru/audios42?q=First&section=all'
+    expect(await player.seek(90)).toEqual({ ok: true, elapsed: 90 })
+    expect(states).toContainEqual(
+      expect.objectContaining({ status: 'playing', elapsed: 90, duration: 195 }),
+    )
+    await player.pause()
+    expect(await player.play(first)).toEqual({ playing: true })
+    expect(mockWebContents.loadURL).toHaveBeenCalledTimes(1)
+    expect(pageAction.mock.calls.filter(([, action]) => action === 'resume')).toHaveLength(1)
+
+    // Switching to another track reuses the warm hydrated SPA without another loadURL.
+    expect(await player.play({ artist: 'Artist', title: 'Second', duration: 210 })).toEqual({
+      playing: true,
+    })
+    expect(mockWebContents.loadURL).toHaveBeenCalledTimes(1)
+    expect(pageAction.mock.calls.filter(([, action]) => action === 'play')).toHaveLength(2)
     player.close()
   })
 })
