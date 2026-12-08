@@ -6,7 +6,6 @@ const RepairDialog = lazy(() =>
   import('../features/collections/RepairDialog').then((m) => ({ default: m.RepairDialog })),
 )
 const SpotifyPanel = lazy(() => import('../features/connections/SpotifyPanel'))
-const TransferDialog = lazy(() => import('../features/transfer/TransferDialog'))
 
 export function WorkspaceDialogs({ controller }: { controller: WorkspaceController }) {
   const {
@@ -22,11 +21,7 @@ export function WorkspaceDialogs({ controller }: { controller: WorkspaceControll
     saveImport,
     vkProgress,
     busy,
-    confirmTransfer,
-    setConfirmTransfer,
-    startTransfer,
     data,
-    counts,
     continueSearch,
     confirmRepair,
     openVK,
@@ -82,15 +77,6 @@ export function WorkspaceDialogs({ controller }: { controller: WorkspaceControll
           onExtractVK={(options) => void extractVKForRepair(options)}
           onCancelVKExtraction={cancelVKExtraction}
           onConfirmRepair={(collId, previewItem) => void confirmRepair(collId, previewItem)}
-        />
-      )}
-      {confirmTransfer && (
-        <TransferDialog
-          open={confirmTransfer}
-          onOpenChange={setConfirmTransfer}
-          counts={counts}
-          busy={busy}
-          onConfirm={() => void startTransfer()}
         />
       )}
     </Suspense>

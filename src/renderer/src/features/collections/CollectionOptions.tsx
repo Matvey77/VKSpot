@@ -13,7 +13,8 @@ import {
 import { formatRecordsCount } from '../../../../shared/ru'
 import type { Collection } from '../../../../shared/types'
 
-export type ExportFormat = 'archive' | 'raw-json' | 'csv' | 'm3u8' | 'plan'
+export type ExportFormat =
+  'archive' | 'raw-json' | 'csv' | 'm3u8' | 'plan' | 'local-pending-txt' | 'local-pending-csv'
 
 const formats = [
   {
@@ -45,6 +46,18 @@ const formats = [
     name: 'Плейлист M3U8',
     detail: 'Пути к локальным файлам и ссылки Spotify. Аудио в файл не входит.',
     icon: FileAudio,
+  },
+  {
+    value: 'local-pending-txt',
+    name: 'Очередь «Нужен файл» (TXT)',
+    detail: 'Текстовый список «Исполнитель - Название» только для записей без файла.',
+    icon: FileAudio,
+  },
+  {
+    value: 'local-pending-csv',
+    name: 'Очередь «Нужен файл» (CSV)',
+    detail: 'Таблица с позициями, названиями и длительностью записей без файла.',
+    icon: FileSpreadsheet,
   },
 ] as const
 

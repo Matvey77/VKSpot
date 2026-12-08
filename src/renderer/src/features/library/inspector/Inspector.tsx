@@ -16,6 +16,7 @@ import {
   ChevronRight,
   Clock,
   Columns2,
+  ExternalLink,
   FileAudio,
   Headphones,
   Keyboard,
@@ -31,14 +32,17 @@ import {
 import type { MatchingRules, TrackRow, Working } from '../../../../../shared/types'
 import type { JobStatus } from '../../../../../shared/job-status'
 import { spotifyTrackId } from '../../../../../core/spotify-link'
+import { buildLocalSearchLinks } from '../../../../../core/search-links'
 import { formatDuration as duration } from '../../../../../core/library'
 import { SpotifyIcon } from '../../../components/brand/BrandIcons'
 import IconButton from '../../../components/ui/IconButton'
+import { api } from '../../../state/api'
 import { draftsStore, isRowDraftModified } from '../../../state/drafts'
 import { DECISION_PATCHES } from '../review-decisions'
 import { CandidatesList } from './CandidatesList'
 import ManualSpotifyMatch from './ManualSpotifyMatch'
 import { SpotifyPreviewPlayer } from './SpotifyEmbedPlayer'
+import { useLocalAudioPreview } from './useLocalAudioPreview'
 import { useSpotifyPreview } from './useSpotifyPreview'
 import { useVKAudioPreview } from './useVKAudioPreview'
 import { VKOriginalCard } from './VKOriginalCard'
@@ -70,6 +74,7 @@ export function Inspector({
   onPatch,
   onQuickDecision,
   onLink,
+  onDropLocalFile,
   onSearch,
   onExternal,
   onOpenVK,
@@ -97,6 +102,7 @@ export function Inspector({
   onPatch: (p: Partial<Working>) => Promise<boolean>
   onQuickDecision: (patch: Partial<Working>, options?: { advance?: boolean }) => Promise<boolean>
   onLink: () => void
+  onDropLocalFile?: (filePath: string) => void
   onSearch: () => Promise<string | undefined>
   onExternal: (url: string) => void
   onOpenVK?: () => void
@@ -147,6 +153,7 @@ export function Inspector({
   const excluded = row.working.excluded
   const modified = useRowDraftModified(row)
   const [manualOpen, setManualOpen] = useState(false)
+  const [draggingLocal, setDraggingLocal] = useState(false)
 
   useEffect(() => {
     setStartingSearch(false)
@@ -155,13 +162,21 @@ export function Inspector({
   }, [row.id])
 
   const vkAudioRef = useRef<(() => Promise<void>) | null>(null)
+  const localStopRef = useRef<(() => void) | null>(null)
   const spotifyPreview = useSpotifyPreview(row.id, () => {
     void vkAudioRef.current?.()
+    localStopRef.current?.()
   })
   const vkAudio = useVKAudioPreview(row, () => {
     spotifyPreview.stop()
+    localStopRef.current?.()
+  })
+  const localAudio = useLocalAudioPreview(row.id, () => {
+    void vkAudioRef.current?.()
+    spotifyPreview.stop()
   })
   vkAudioRef.current = vkAudio.stop
+  localStopRef.current = localAudio.stop
 
   const chosenSpotifyId = row.working.spotify
     ? spotifyTrackId(row.working.spotify.uri || row.working.spotify.url)
@@ -379,6 +394,28 @@ export function Inspector({
           Привязать файл
         </button>
       </div>
+      {(row.working.localPending || row.working.candidates.length === 0) &&
+        !excluded &&
+        (() => {
+          const searchLinks = buildLocalSearchLinks(row.working)
+          if (!searchLinks.length) return null
+          return (
+            <div className="local-search-links">
+              <span>Поиск копии:</span>
+              {searchLinks.map((link) => (
+                <button
+                  key={link.id}
+                  type="button"
+                  className="text-button"
+                  onClick={() => onExternal(link.url)}
+                >
+                  {link.label}
+                  <ExternalLink size={12} aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          )
+        })()}
 
       {row.working.spotify && (
         <div
@@ -477,13 +514,70 @@ export function Inspector({
               ? Math.round(row.working.local.bitrate / 1000) + ' кбит/с'
               : 'битрейт не указан'}
           </strong>
+          {row.working.local.compatibility && (
+            <span
+              className={`compat-tag ${row.working.local.compatibility === 'ready' ? 'ok' : 'warn'}`}
+            >
+              {row.working.local.compatibility === 'ready'
+                ? 'Готов для Spotify'
+                : row.working.local.compatibility === 'needs-transcode'
+                  ? 'Потребуется конвертация копии в MP3'
+                  : 'M4A без встроенных тегов'}
+            </span>
+          )}
           <span>{row.working.local.path}</span>
           <span>
             Теги: {row.working.local.artist || '—'} — {row.working.local.title || '—'}
           </span>
-          <button disabled={busy} onClick={() => void onPatch({ destination: 'local' })}>
-            Использовать локальный файл
-          </button>
+          <div className="inspector-local-player">
+            <div className="button-row">
+              <button
+                type="button"
+                className={`audio-listen-button ${localAudio.isActive(row.working.local.path) && localAudio.playing ? 'playing' : localAudio.isActive(row.working.local.path) ? 'active' : ''}`}
+                onClick={() => void localAudio.toggle(row.working.local!.path)}
+              >
+                {localAudio.isActive(row.working.local.path) && localAudio.loading ? (
+                  <Loader2 size={14} className="spinning" aria-hidden="true" />
+                ) : localAudio.isActive(row.working.local.path) && localAudio.playing ? (
+                  <Pause size={14} aria-hidden="true" />
+                ) : (
+                  <Headphones size={14} aria-hidden="true" />
+                )}
+                <span>
+                  {localAudio.isActive(row.working.local.path) && localAudio.playing
+                    ? 'Пауза'
+                    : 'Слушать локальный файл'}
+                </span>
+              </button>
+              {row.working.destination !== 'local' && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onPatch({ destination: 'local' })}
+                >
+                  Использовать локальный файл
+                </button>
+              )}
+            </div>
+            {localAudio.isActive(row.working.local.path) && localAudio.duration > 0 && (
+              <div className="inspector-local-seek">
+                <span>{duration(localAudio.elapsed)}</span>
+                <input
+                  type="range"
+                  aria-label="Перемотка локального файла"
+                  min={0}
+                  max={localAudio.duration}
+                  step={0.5}
+                  value={Math.min(localAudio.elapsed, localAudio.duration)}
+                  onChange={(event) => localAudio.seek(Number(event.target.value))}
+                />
+                <span>{duration(localAudio.duration)}</span>
+              </div>
+            )}
+            {localAudio.isActive(row.working.local.path) && localAudio.error && (
+              <small className="inline-warning">{localAudio.error}</small>
+            )}
+          </div>
         </div>
       )}
 
@@ -540,9 +634,28 @@ export function Inspector({
       ref={setAsideRef}
       role={isOverlay ? 'dialog' : undefined}
       aria-modal={isOverlay ? true : undefined}
-      className={`inspector ${layout === 'parallel' ? 'layout-parallel' : 'layout-sequential'} ${showShortcuts ? '' : 'shortcuts-hidden'}`.trim()}
+      className={`inspector ${layout === 'parallel' ? 'layout-parallel' : 'layout-sequential'} ${showShortcuts ? '' : 'shortcuts-hidden'} ${draggingLocal ? 'dragging-local' : ''}`.trim()}
       aria-label={`Разбор записи ${row.position}`}
       onKeyDown={handleKeyDown}
+      onDragOver={(event) => {
+        if (!onDropLocalFile || excluded) return
+        event.preventDefault()
+        if (!draggingLocal) setDraggingLocal(true)
+      }}
+      onDragLeave={() => setDraggingLocal(false)}
+      onDrop={(event) => {
+        if (!onDropLocalFile || excluded) return
+        event.preventDefault()
+        setDraggingLocal(false)
+        const file = event.dataTransfer.files[0]
+        if (!file) return
+        try {
+          const filePath = api.getPathForFile(file)
+          if (filePath) onDropLocalFile(filePath)
+        } catch {
+          /* Ignore non-disk drops. */
+        }
+      }}
       style={width ? { width: `${width}px` } : undefined}
     >
       <div className="inspector-heading">

@@ -4,7 +4,7 @@ VKSpot — Electron 44 / Node.js 24, React 19 и локальная SQLite (`nod
 
 ## Границы модулей
 
-- `src/core/` — правила коллекций (`collection/`), фильтрации (`library.ts`), валидации ссылок (`spotify-link.ts`), отчётов выгрузки (`vk-import.ts`) и сопоставления (`matching.ts`, нормализация и транслитерация в `matching-normalize.ts`); не зависит от Electron или React.
+- `src/core/` — правила коллекций (`collection/`), фильтрации (`library.ts`), валидации ссылок (`spotify-link.ts`), отчётов выгрузки (`vk-import.ts`), сопоставления (`matching.ts`, `matching-normalize.ts`), пакетного подбора локальных файлов (`local-matching.ts`), записи тегов ID3v2.3 (`id3v2.ts`) и ссылок поиска (`search-links.ts`); не зависит от Electron или React.
 - `src/shared/` — разделённые контракты:
   - `defaults.ts` — константы по умолчанию без Zod (безопасны для бандла renderer);
   - `types.ts` — чистые доменные типы;
@@ -20,7 +20,7 @@ VKSpot — Electron 44 / Node.js 24, React 19 и локальная SQLite (`nod
   - `startup-checks.ts` — политика и запуск фоновых проверок подключений при старте;
   - `integrations/spotify/` — `api.ts` (Web API и квоты), `connection.ts` (проверка доступности сайта и профиля API), `oauth-pkce.ts` (OAuth 2.0 PKCE и `safeStorage`), `browser.ts` (встроенный веб-плеер) и `browser-dom.ts` (чтение выдачи в изолированном мире);
   - `integrations/vk/` — `session.ts`, `status.ts`, `audio.ts`, `audio-page.ts` и `vk-session-policy.ts` (идемпотентные запреты разрешений и загрузок для сессии VK);
-  - `platform/` — диалоги/файлы (`files.ts`) и прокси/сеть (`network.ts`).
+  - `platform/` — диалоги/подготовка файлов и префлайт (`files.ts`), сканер папок (`local-scanner.ts`), потоковый протокол локального предпрослушивания (`local-preview.ts`), опциональная обёртка системного `ffmpeg` (`ffmpeg.ts`) и прокси/сеть (`network.ts`).
 - `src/preload/index.ts` предоставляет типизированный Bridge интерфейсу VKSpot. В окнах VK отдельный `vk-page.ts` выполняет команды плеера и проверки подключения в изолированном контексте. Каждая команда получает собственный порт для ответа.
 - `src/renderer/src/` — оболочка (`app/`), локальная реплика и изолированные черновики (`state/useAppState.ts`, `state/replica.ts`, `state/drafts.ts`), переиспользуемые компоненты (`components/`), экраны-функции (`features/`, таблица и инспектор) и стили (`styles/`).
 - `resources/` — скрипты интеграций и ресурсы; `tests/` — `unit/`, `e2e/` и `fixtures/`; `tools/` — локальные разработческие утилиты.

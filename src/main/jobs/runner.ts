@@ -1,6 +1,18 @@
-import { makePlan, reconcilePrefix, mixedOrder } from '../../core/collection'
+import {
+  diffMixedPlaylist,
+  makePlan,
+  mixedOrder,
+  planReorderMoves,
+  reconcilePrefix,
+} from '../../core/collection'
 import { searchText, reviewGroup } from '../../core/matching'
-import type { Job, TrackRow, Working } from '../../shared/model'
+import type {
+  Job,
+  PlaylistDiffReport,
+  StartTransferOptions,
+  TrackRow,
+  Working,
+} from '../../shared/model'
 import { formatRecordsCount } from '../../shared/ru'
 import type { Store } from '../storage'
 import type { WorkingPatchItem } from '../storage/collection-repository'
@@ -135,15 +147,14 @@ export class Jobs {
     void this.run(job.id).catch(() => undefined)
     return job.id
   }
-  transfer(collectionId: string): string {
+  transfer(collectionId: string, options?: StartTransferOptions): string {
     if (this.active) throw new Error('Другое задание уже работает. Приостанови его.')
     if (!this.spotify.connected()) throw new Error('Для переноса через API подключи Spotify.')
     this.checkCooldown()
-    const plan = makePlan(this.store.get(collectionId))
+    const plan = makePlan(this.store.get(collectionId), options?.localBundle?.preparedByRowId)
     if (!plan.length) throw new Error('Нет записей для переноса.')
     const remote = plan.filter((p) => p.destination === 'spotify')
-    if (!remote.length)
-      throw new Error('В плане только локальные записи. Используй подготовку локальных файлов.')
+    const localCount = plan.length - remote.length
     if (
       this.store
         .jobSummaries()
@@ -159,6 +170,12 @@ export class Jobs {
     )
     job.plan = plan
     job.total = remote.length
+    job.playlistName = options?.playlistName?.trim() || this.store.settings().playlistName
+    if (options?.localBundle) {
+      job.localBundleFolder = options.localBundle.folderPath
+      job.localAlbumTag = options.localBundle.albumTag
+    }
+    job.reconcilePhase = localCount > 0 ? 'waiting-local' : 'idle'
     this.save(job)
     void this.run(job.id).catch(() => undefined)
     return job.id
@@ -337,46 +354,62 @@ export class Jobs {
         const expected = job.plan!.filter((p) => p.destination === 'spotify').map((p) => p.uri!)
         if (!job.playlistId) {
           const p = await this.spotify.request<{ id: string }>('/me/playlists', 'POST', {
-            name: this.store.settings().playlistName,
+            name: job.playlistName?.trim() || this.store.settings().playlistName,
             public: false,
             description: `VKSpot transfer ${job.id}`,
           })
           job.playlistId = p.id
           this.save(job, true)
         }
-        const actual = await this.spotify.playlistItems(job.playlistId)
-        job.cursor = reconcilePrefix(expected, actual)
-        this.save(job, true)
-        while (job.cursor < expected.length && !this.interrupted.has(id)) {
-          const batch = expected.slice(job.cursor, job.cursor + 100)
-          await this.spotify.request(`/playlists/${job.playlistId}/items`, 'POST', { uris: batch })
-          if (job.cursor === 0) {
-            job.cursor = reconcilePrefix(expected, await this.spotify.playlistItems(job.playlistId))
-          } else {
-            const tail = await this.spotify.playlistItems(job.playlistId, undefined, job.cursor)
-            if (tail.length === batch.length && batch.every((uri, index) => tail[index] === uri)) {
-              job.cursor += batch.length
-            } else {
+        if (expected.length > 0) {
+          const actual = await this.spotify.playlistItems(job.playlistId)
+          job.cursor = reconcilePrefix(expected, actual)
+          this.save(job, true)
+          while (job.cursor < expected.length && !this.interrupted.has(id)) {
+            const batch = expected.slice(job.cursor, job.cursor + 100)
+            await this.spotify.request(`/playlists/${job.playlistId}/items`, 'POST', {
+              uris: batch,
+            })
+            if (job.cursor === 0) {
               job.cursor = reconcilePrefix(
                 expected,
                 await this.spotify.playlistItems(job.playlistId),
               )
+            } else {
+              const tail = await this.spotify.playlistItems(job.playlistId, undefined, job.cursor)
+              if (
+                tail.length === batch.length &&
+                batch.every((uri, index) => tail[index] === uri)
+              ) {
+                job.cursor += batch.length
+              } else {
+                job.cursor = reconcilePrefix(
+                  expected,
+                  await this.spotify.playlistItems(job.playlistId),
+                )
+              }
             }
+            job.message = `Сверено ${job.cursor} из ${job.total}.`
+            this.save(job, true)
           }
-          job.message = `Сверено ${job.cursor} из ${job.total}.`
-          this.save(job, true)
         }
       }
       const paused = this.interrupted.has(id)
       job.autoResume = paused ? this.store.job(id).autoResume : false
       const localCount = job.plan?.filter((p) => p.destination === 'local').length ?? 0
+      const remoteCount = (job.plan?.length ?? 0) - localCount
       job.state = paused ? 'paused' : 'complete'
+      if (!paused && job.kind === 'transfer') {
+        job.reconcilePhase = localCount > 0 ? 'waiting-local' : 'verified'
+      }
       job.message = paused
         ? 'Приостановлено. Можно продолжить.'
         : job.kind === 'search'
           ? 'Поиск завершён. Подтверди нужные версии в коллекции.'
           : localCount
-            ? `Каталог Spotify перенесён. ${formatRecordsCount(localCount)} с локальными файлами нужно добавить по плану; смешанный порядок ещё не подтверждён.`
+            ? remoteCount > 0
+              ? `Каталог Spotify перенесён. ${formatRecordsCount(localCount)} с локальными файлами нужно добавить по плану; смешанный порядок ещё не подтверждён.`
+              : `Плейлист создан. ${formatRecordsCount(localCount)} с локальными файлами нужно добавить по плану; смешанный порядок ещё не подтверждён.`
             : 'Перенос завершён. Состав и порядок каталожных записей сверены.'
       this.save(job, true)
     } catch (error) {
@@ -437,8 +470,19 @@ export class Jobs {
     job.message = 'Существующий плейлист найден и сверён. Можно продолжить.'
     this.save(job, true)
   }
+  async inspectPlaylistDiff(id: string): Promise<PlaylistDiffReport> {
+    if (!this.spotify.connected()) throw new Error('Подключи Spotify для проверки плейлиста.')
+    this.checkCooldown()
+    const job = this.store.job(id)
+    if (job.kind !== 'transfer' || !job.playlistId || !job.plan || job.state !== 'complete')
+      throw new Error('Сначала заверши создание плейлиста и перенос каталожной части.')
+    const actual = await this.spotify.playlistItems(job.playlistId)
+    return diffMixedPlaylist(job.plan, actual)
+  }
   async reconcileMixed(id: string): Promise<void> {
     if (this.active) throw new Error('Сначала останови текущее задание.')
+    if (!this.spotify.connected()) throw new Error('Подключи Spotify для сверки порядка.')
+    this.checkCooldown()
     const job = this.store.job(id)
     if (job.kind !== 'transfer' || !job.playlistId || !job.plan || job.state !== 'complete')
       throw new Error('Сначала заверши каталожный этап переноса.')
@@ -446,38 +490,73 @@ export class Jobs {
     this.activeCollectionId = job.collectionId
     this.interrupted.delete(id)
     try {
-      let actual = await this.spotify.playlistItems(job.playlistId)
+      const actual = await this.spotify.playlistItems(job.playlistId)
       const desired = mixedOrder(job.plan, actual)
-      for (let position = 0; position < desired.length; position++) {
+      const moves = planReorderMoves(actual, desired)
+      job.reconcilePhase = 'reordering'
+      job.reconcileCursor = 0
+      job.reconcileTotal = moves.length
+      job.message = moves.length
+        ? `Расставляем смешанный порядок: 0 из ${moves.length} шагов…`
+        : 'Порядок уже совпадает. Выполняем финальную проверку…'
+      this.save(job, true)
+
+      let snapshotId =
+        moves.length > 0 && typeof this.spotify.playlistSnapshotId === 'function'
+          ? await this.spotify.playlistSnapshotId(job.playlistId).catch(() => undefined)
+          : undefined
+
+      for (let step = 0; step < moves.length; step++) {
         if (this.interrupted.has(id)) {
-          job.message = 'Сверка остановлена. Повторный запуск проверит текущий порядок.'
+          job.reconcilePhase = 'waiting-local'
+          job.message = 'Сверка остановлена. Повторный запуск продолжит с текущего порядка.'
           this.save(job, true)
           return
         }
-        if (actual[position] === desired[position]) continue
-        const from = actual.indexOf(desired[position], position + 1)
-        if (from < 0) throw new Error('Состав плейлиста изменился во время сверки.')
-        await this.spotify.request(`/playlists/${job.playlistId}/items`, 'PUT', {
-          range_start: from,
-          insert_before: position,
-          range_length: 1,
-        })
-        const [moved] = actual.splice(from, 1)
-        actual.splice(position, 0, moved)
+        const move = moves[step]
+        const payload = {
+          range_start: move.rangeStart,
+          insert_before: move.insertBefore,
+          range_length: move.rangeLength,
+          ...(snapshotId ? { snapshot_id: snapshotId } : {}),
+        }
+        const nextSnapshot =
+          typeof this.spotify.reorderPlaylistItems === 'function'
+            ? await this.spotify.reorderPlaylistItems(job.playlistId, payload)
+            : (
+                await this.spotify.request<{ snapshot_id?: string } | undefined>(
+                  `/playlists/${job.playlistId}/items`,
+                  'PUT',
+                  payload,
+                )
+              )?.snapshot_id
+        if (nextSnapshot) snapshotId = nextSnapshot
+        job.reconcileCursor = step + 1
+        job.message = `Расставляем смешанный порядок: ${step + 1} из ${moves.length} шагов…`
+        this.save(job, true)
       }
-      actual = await this.spotify.playlistItems(job.playlistId)
-      if (actual.length !== desired.length || actual.some((uri, i) => uri !== desired[i]))
+
+      const verified = await this.spotify.playlistItems(job.playlistId)
+      if (verified.length !== desired.length || verified.some((uri, i) => uri !== desired[i]))
         throw new Error('Порядок изменился во время проверки. Повтори сверку.')
+      job.reconcilePhase = 'verified'
+      job.reconcileCursor = moves.length
+      job.reconcileTotal = moves.length
       job.message = 'Смешанный плейлист сверён: каталожные и локальные записи идут в порядке плана.'
       this.save(job, true)
     } catch (error) {
+      job.reconcilePhase = 'waiting-local'
       if (error instanceof SpotifyError && error.retryAfter) {
         const retryAt = Date.now() + error.retryAfter * 1000
+        job.retryAt = retryAt
+        job.waitReason = error.waitReason ?? 'rate-limit'
         this.store.setValue(
           'spotify-api-retryAt',
           Math.max(retryAt, this.store.value('spotify-api-retryAt', 0)),
         )
         job.message = error.message
+        this.save(job, true)
+      } else {
         this.save(job, true)
       }
       throw error

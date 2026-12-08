@@ -12,7 +12,11 @@ function countLocal(plan?: readonly PlanItem[]): number {
 }
 
 function clonePlan(plan?: readonly PlanItem[]): PlanItem[] | undefined {
-  return plan?.map((item) => ({ ...item, local: item.local ? { ...item.local } : null }))
+  return plan?.map((item) => ({
+    ...item,
+    local: item.local ? { ...item.local } : null,
+    ...(item.prepared ? { prepared: { ...item.prepared } } : {}),
+  }))
 }
 
 function samePlanItem(a: PlanItem, b: PlanItem): boolean {
@@ -27,6 +31,19 @@ function samePlanItem(a: PlanItem, b: PlanItem): boolean {
   ) {
     return false
   }
+  if ((a.prepared === undefined) !== (b.prepared === undefined)) return false
+  if (a.prepared && b.prepared) {
+    if (
+      a.prepared.artist !== b.prepared.artist ||
+      a.prepared.title !== b.prepared.title ||
+      a.prepared.album !== b.prepared.album ||
+      a.prepared.duration !== b.prepared.duration ||
+      a.prepared.filename !== b.prepared.filename ||
+      a.prepared.transcoded !== b.prepared.transcoded
+    ) {
+      return false
+    }
+  }
   if (a.local === b.local) return true
   if (!a.local || !b.local) return false
   return (
@@ -34,10 +51,12 @@ function samePlanItem(a: PlanItem, b: PlanItem): boolean {
     a.local.sha256 === b.local.sha256 &&
     a.local.artist === b.local.artist &&
     a.local.title === b.local.title &&
+    a.local.album === b.local.album &&
     a.local.duration === b.local.duration &&
     a.local.codec === b.local.codec &&
     a.local.bitrate === b.local.bitrate &&
-    a.local.size === b.local.size
+    a.local.size === b.local.size &&
+    a.local.compatibility === b.local.compatibility
   )
 }
 

@@ -1,9 +1,8 @@
 import { LoaderCircle } from 'lucide-react'
-import { lazy, Suspense, useCallback } from 'react'
-import type { LibraryFilter } from '../../../core/library'
+import { lazy, Suspense, useCallback, useMemo } from 'react'
+import { summarizeCollection, type LibraryFilter } from '../../../core/library'
 import type { SearchResultGroup } from '../../../core/matching'
-import { formatCount, pluralize } from '../../../shared/ru'
-import type { ExportFormat, ImportPreview, Settings } from '../../../shared/types'
+import type { CollectionStage, ExportFormat, ImportPreview, Settings } from '../../../shared/types'
 import ErrorBoundary from '../components/ui/ErrorBoundary'
 import CollectionsOverview from '../features/collections/CollectionsOverview'
 import LibraryView from '../features/library/LibraryView'
@@ -15,48 +14,9 @@ const Welcome = lazy(() => import('../features/start/Welcome'))
 const ConnectionsView = lazy(() => import('../features/connections/ConnectionsView'))
 const JobsView = lazy(() => import('../features/jobs/JobsView'))
 const SettingsView = lazy(() => import('../features/settings/SettingsView'))
-
-function formatSpotifyInspectSummary(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) {
-    return 'Окно Spotify найдено, но элементы управления не обнаружены.'
-  }
-  try {
-    const parsed: unknown = JSON.parse(trimmed)
-    const items = Array.isArray(parsed)
-      ? parsed
-      : parsed && typeof parsed === 'object'
-        ? [parsed]
-        : null
-    if (!items) {
-      return 'Окно Spotify доступно для проверки.'
-    }
-    if (items.length === 0) {
-      return 'Окно Spotify открыто, но интерактивные элементы не найдены.'
-    }
-    const countType = (target: string) =>
-      items.filter(
-        (item) =>
-          typeof item === 'object' && item !== null && (item as { Type?: string }).Type === target,
-      ).length
-    const buttons = countType('ControlType.Button')
-    const menus = countType('ControlType.MenuItem')
-    const tabs = countType('ControlType.TabItem')
-    const details = [
-      buttons
-        ? `${formatCount(buttons)} ${pluralize(buttons, ['кнопка', 'кнопки', 'кнопок'])}`
-        : '',
-      menus
-        ? `${formatCount(menus)} ${pluralize(menus, ['пункт меню', 'пункта меню', 'пунктов меню'])}`
-        : '',
-      tabs ? `${formatCount(tabs)} ${pluralize(tabs, ['вкладка', 'вкладки', 'вкладок'])}` : '',
-    ].filter(Boolean)
-    const summary = details.length ? ` (${details.join(', ')})` : ''
-    return `Окно Spotify доступно: ${formatCount(items.length)} ${pluralize(items.length, ['элемент', 'элемента', 'элементов'])} управления${summary}.`
-  } catch {
-    return 'Окно Spotify проверено.'
-  }
-}
+const LocalFilesStage = lazy(() => import('../features/transfer/LocalFilesStage'))
+const VerifyCollectionStage = lazy(() => import('../features/transfer/VerifyCollectionStage'))
+const TransferStage = lazy(() => import('../features/transfer/TransferStage'))
 
 export function WorkspaceRoutes({ controller }: { controller: WorkspaceController }) {
   const {
@@ -66,6 +26,7 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
     setShowGuide,
     goHome,
     openCollection,
+    openCollectionStage,
     selectCollection,
     openCollectionsOverview,
     openReviewQueue,
@@ -73,6 +34,8 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
     setRecentExportId,
     openedCollectionId,
     setOpenedCollectionId,
+    collectionStage,
+    setCollectionStage,
     setInspectorOverlayOpen,
     focusId,
     setFocusId,
@@ -87,9 +50,10 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
     vkExpected,
     setVKExpected,
     vkProgress,
+    prepareProgress,
+    repeatManualItems,
     setNotice,
     busy,
-    setConfirmTransfer,
     data,
     vkExpectedCount,
     invalidVKCount,
@@ -105,6 +69,8 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
     openSpotifyPanel,
     confirmMetadata,
     linkFile,
+    batchLinkLocalFiles,
+    startPipelineTransfer,
     exported,
     renameCollection,
     deleteCollection,
@@ -116,15 +82,31 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
     prepareLocal,
   } = controller
 
+  const handleNotify = useCallback(
+    (message: string, error = false) => setNotice({ message, error }),
+    [setNotice],
+  )
+
   const handleStartVK = useCallback(() => {
     setView('connections')
     openVK()
   }, [openVK, setView])
 
   const handleStartLibrary = useCallback(() => {
-    if (collection) setOpenedCollectionId(collection.id)
-    setView('library')
-  }, [collection, setOpenedCollectionId, setView])
+    if (collection) {
+      openCollectionStage(collection.id, 'review')
+    } else {
+      setView('library')
+    }
+  }, [collection, openCollectionStage, setView])
+
+  const handleStartStage = useCallback(
+    (stage: CollectionStage) => {
+      if (!collection) return
+      openCollectionStage(collection.id, stage)
+    },
+    [collection, openCollectionStage],
+  )
 
   const handleStartReview = useCallback(
     (decision: LibraryFilter, result: 'all' | SearchResultGroup) => {
@@ -136,10 +118,25 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
   const handleStartBrowser = useCallback(() => openSpotifyPanel(), [openSpotifyPanel])
 
   const handleStartTransfer = useCallback(() => {
-    if (!data) return
-    setView(data.spotify.connected ? 'library' : 'connections')
-    if (data.spotify.connected) setConfirmTransfer(true)
-  }, [data, setConfirmTransfer, setView])
+    if (!collection) return
+    const summary = summarizeCollection(collection, data?.settings.matchingRules)
+    const activeJob = data?.jobs.find(
+      (job) => job.collectionId === collection.id && job.kind === 'transfer',
+    )
+    if (activeJob) {
+      openCollectionStage(collection.id, 'transfer')
+      return
+    }
+    if (
+      summary.destinations['local-pending'] > 0 &&
+      summary.destinations.unresolved === 0 &&
+      summary.destinations.deferred === 0
+    ) {
+      openCollectionStage(collection.id, 'local')
+      return
+    }
+    openCollectionStage(collection.id, 'verify')
+  }, [collection, data?.jobs, data?.settings.matchingRules, openCollectionStage])
 
   const handleShowGuide = useCallback(() => setShowGuide(true), [setShowGuide])
   const handleGoJobs = useCallback(() => setView('jobs'), [setView])
@@ -154,53 +151,92 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
       }
       if (destination === 'library') {
         setOpenedCollectionId(collection?.id ?? null)
+        setCollectionStage('review')
       }
       setView(destination)
     },
-    [collection?.id, openCollectionsOverview, setOpenedCollectionId, setView],
+    [collection?.id, openCollectionsOverview, setCollectionStage, setOpenedCollectionId, setView],
   )
 
   const handleImport = useCallback(() => {
     void importFile()
   }, [importFile])
 
-  const handleDismissRecentExport = useCallback(() => setRecentExportId(null), [setRecentExportId])
-
-  const handleLibraryTransfer = useCallback(() => {
-    if (data?.spotify.connected) setConfirmTransfer(true)
-    else setView('connections')
-  }, [data?.spotify.connected, setConfirmTransfer, setView])
-
-  const handleUndo = useCallback(() => {
-    if (openedCollectionId) void run('undo', () => api.undo(openedCollectionId))
-  }, [openedCollectionId, run])
-
-  const handleControlJob = useCallback(
-    (id: string, action: 'pause' | 'resume') => {
-      void run('control', () => api.controlJob(id, action))
-    },
-    [run],
-  )
-
-  const handleOpenExternal = useCallback(
-    (url: string) => {
-      void run('link', () => api.openExternal(url))
-    },
-    [run],
-  )
-
-  const handleBackToOverview = useCallback(
-    () => setOpenedCollectionId(null),
-    [setOpenedCollectionId],
-  )
-
   const handleExportCollection = useCallback(
     (id: string, format: ExportFormat) => exported(format, id),
     [exported],
   )
 
+  const handleDismissRecentExport = useCallback(() => setRecentExportId(null), [setRecentExportId])
+
+  const handleLibraryTransfer = useCallback(() => {
+    if (!collection) return
+    const summary = summarizeCollection(collection, data?.settings.matchingRules)
+    const activeJob = data?.jobs.find(
+      (job) => job.collectionId === collection.id && job.kind === 'transfer',
+    )
+    if (activeJob) {
+      setCollectionStage('transfer')
+      return
+    }
+    if (
+      summary.destinations.unresolved + summary.destinations.deferred === 0 &&
+      summary.destinations['local-pending'] > 0
+    ) {
+      setCollectionStage('local')
+      return
+    }
+    if (
+      summary.destinations.unresolved +
+        summary.destinations.deferred +
+        summary.destinations['local-pending'] ===
+      0
+    ) {
+      setCollectionStage('verify')
+      return
+    }
+    setNotice({
+      message:
+        'Для завершения разбора выбери совпадение Spotify, «Нужен локальный файл» или «Исключить» для каждой записи.',
+      error: false,
+    })
+  }, [collection, data?.jobs, data?.settings.matchingRules, setCollectionStage, setNotice])
+
+  const handleUndo = useCallback(() => {
+    if (!collection) return
+    void run('undo', () => api.undo(collection.id)).then((ok) => {
+      if (ok === false) setNotice({ message: 'Нет изменений для отмены.', error: false })
+    })
+  }, [collection, run, setNotice])
+
+  const handleControlJob = useCallback(
+    (id: string, action: 'pause' | 'resume') =>
+      void run('control', () => api.controlJob(id, action)),
+    [run],
+  )
+
+  const handleOpenExternal = useCallback(
+    (url: string) => void run('link', () => api.openExternal(url)),
+    [run],
+  )
+
+  const handleOpenSpotifyDesktop = useCallback(
+    (playlistId?: string) => void run('spotify-desktop', () => api.openSpotifyDesktop(playlistId)),
+    [run],
+  )
+
+  const handleOpenPreparedFolder = useCallback(
+    (folderPath: string) => void run('open-folder', () => api.openPreparedFolder(folderPath)),
+    [run],
+  )
+
+  const handleBackToOverview = useCallback(() => {
+    setOpenedCollectionId(null)
+    setCollectionStage('review')
+  }, [setCollectionStage, setOpenedCollectionId])
+
   const handleClearVK = useCallback(
-    () => void run('vk-clear', () => api.clearVK(), 'Сессия VK очищена.'),
+    () => void run('clear', () => api.clearVK(), 'Сессия VK очищена.'),
     [run],
   )
 
@@ -229,24 +265,6 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
   const handleOpenSpotifyDev = useCallback(
     () => void run('link', () => api.openExternal('https://developer.spotify.com/dashboard')),
     [run],
-  )
-
-  const handleOpenSpotifyHelper = useCallback(
-    () => void run('helper', () => api.helper('open-spotify')),
-    [run],
-  )
-
-  const handleInspectHelper = useCallback(
-    () =>
-      void run('inspect', () => api.helper('inspect')).then((text) => {
-        if (typeof text === 'string') {
-          setNotice({
-            message: formatSpotifyInspectSummary(text),
-            error: false,
-          })
-        }
-      }),
-    [run, setNotice],
   )
 
   const handleCollectionsExtractVK = useCallback(() => {
@@ -304,14 +322,16 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
     [continueSearch],
   )
 
-  const handleOpenPlaylist = useCallback(
+  const handleOpenPlaylistWeb = useCallback(
     (playlistId: string) =>
       void run('link', () => api.openExternal(`https://open.spotify.com/playlist/${playlistId}`)),
     [run],
   )
 
   const handleReconcileMixed = useCallback(
-    (id: string) => void run('mixed', () => api.reconcileMixed(id), 'Смешанный порядок сверён.'),
+    async (id: string) => {
+      await run('mixed', () => api.reconcileMixed(id), 'Смешанный порядок сверён.')
+    },
     [run],
   )
 
@@ -336,9 +356,24 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
       ? data?.collections.find((c) => c.id === openedCollectionId)
       : undefined
 
+  const openedSummary = useMemo(
+    () => summarizeCollection(openedCollection, data?.settings.matchingRules),
+    [openedCollection, data?.settings.matchingRules],
+  )
+
+  const openedTransferJob = useMemo(
+    () =>
+      openedCollection
+        ? data?.jobs.find(
+            (job) => job.collectionId === openedCollection.id && job.kind === 'transfer',
+          )
+        : undefined,
+    [data?.jobs, openedCollection],
+  )
+
   return (
     <ErrorBoundary
-      resetKey={`${view}:${showGuide ? 'guide' : 'main'}:${openedCollectionId ?? ''}`}
+      resetKey={`${view}:${showGuide ? 'guide' : 'main'}:${openedCollectionId ?? ''}:${collectionStage}`}
       onReset={goHome}
     >
       <Suspense
@@ -363,6 +398,7 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
                 onImport={handleImport}
                 onVK={handleStartVK}
                 onLibrary={handleStartLibrary}
+                onStage={handleStartStage}
                 onCollections={openCollectionsOverview}
                 onSelectCollection={selectCollection}
                 onReview={handleStartReview}
@@ -408,7 +444,7 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
                 busy={busy}
               />
             )}
-            {view === 'library' && openedCollection && (
+            {view === 'library' && openedCollection && collectionStage === 'review' && (
               <LibraryView
                 collection={openedCollection}
                 collectionId={openedCollection.id}
@@ -417,6 +453,8 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
                 recentExportId={recentExportId}
                 onDismissRecentExport={handleDismissRecentExport}
                 counts={counts}
+                transferJob={openedTransferJob}
+                onSelectStage={setCollectionStage}
                 focusId={focusId}
                 onFocusIdChange={setFocusId}
                 query={query}
@@ -439,9 +477,66 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
                 onPatch={patch}
                 onConfirmMetadata={confirmMetadata}
                 onLinkFile={linkFile}
+                onBatchLinkLocal={batchLinkLocalFiles}
                 onOpenExternal={handleOpenExternal}
                 onBackToOverview={handleBackToOverview}
                 onInspectorOverlayChange={setInspectorOverlayOpen}
+              />
+            )}
+            {view === 'library' && openedCollection && collectionStage === 'local' && (
+              <LocalFilesStage
+                collection={openedCollection}
+                summary={openedSummary}
+                transferJob={openedTransferJob}
+                busy={busy}
+                onSelectStage={setCollectionStage}
+                onBackToOverview={handleBackToOverview}
+                onLinkFile={linkFile}
+                onBatchLink={batchLinkLocalFiles}
+                onPatch={patch}
+                onUndo={handleUndo}
+                onExport={(format) => exported(format, openedCollection.id)}
+                onOpenExternal={handleOpenExternal}
+                onNotify={handleNotify}
+              />
+            )}
+            {view === 'library' && openedCollection && collectionStage === 'verify' && (
+              <VerifyCollectionStage
+                collection={openedCollection}
+                summary={openedSummary}
+                settings={data.settings}
+                spotifyConnected={data.spotify.connected}
+                transferJob={openedTransferJob}
+                busy={busy}
+                onSelectStage={setCollectionStage}
+                onBackToOverview={handleBackToOverview}
+                onOpenConnections={handleGoConnections}
+                onPatch={patch}
+                onLinkFile={linkFile}
+                onStartPipelineTransfer={startPipelineTransfer}
+                onNotify={handleNotify}
+              />
+            )}
+            {view === 'library' && openedCollection && collectionStage === 'transfer' && (
+              <TransferStage
+                collection={openedCollection}
+                summary={openedSummary}
+                data={data}
+                transferJob={openedTransferJob}
+                prepareProgress={prepareProgress}
+                repeatManualItems={repeatManualItems}
+                busy={busy}
+                onSelectStage={setCollectionStage}
+                onBackToOverview={handleBackToOverview}
+                onPauseJob={handlePauseJob}
+                onResumeJob={handleResumeJob}
+                onRecoverPlaylist={handleRecoverPlaylist}
+                onReconcileMixed={handleReconcileMixed}
+                onOpenSpotifyDesktop={handleOpenSpotifyDesktop}
+                onOpenPlaylistWeb={handleOpenPlaylistWeb}
+                onOpenPreparedFolder={handleOpenPreparedFolder}
+                onPrepareLocalFallback={prepareLocal}
+                onNotify={handleNotify}
               />
             )}
             {view === 'connections' && (
@@ -464,9 +559,8 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
                 onConnectSpotify={handleConnectSpotify}
                 onDisconnectSpotify={handleDisconnectSpotify}
                 onOpenSpotifyDev={handleOpenSpotifyDev}
-                onPrepareLocal={prepareLocal}
-                onOpenSpotifyHelper={handleOpenSpotifyHelper}
-                onInspectHelper={handleInspectHelper}
+                onOpenSpotifyDesktop={() => handleOpenSpotifyDesktop()}
+                onOpenLocalStage={() => collection && openCollectionStage(collection.id, 'local')}
               />
             )}
             {view === 'jobs' && (
@@ -479,8 +573,12 @@ export function WorkspaceRoutes({ controller }: { controller: WorkspaceControlle
                 onResumeJob={handleResumeJob}
                 onContinueSearchInBrowser={handleContinueSearchInBrowser}
                 onOpenSpotifyPanel={openSpotifyPanel}
-                onOpenPlaylist={handleOpenPlaylist}
-                onReconcileMixed={handleReconcileMixed}
+                onOpenPlaylistDesktop={handleOpenSpotifyDesktop}
+                onOpenPlaylistWeb={handleOpenPlaylistWeb}
+                onOpenTransferStage={(collectionId) =>
+                  openCollectionStage(collectionId, 'transfer')
+                }
+                onReconcileMixed={(id) => void handleReconcileMixed(id)}
                 onRecoverPlaylist={handleRecoverPlaylist}
                 onSetAutoResume={setAutoResume}
                 onGoToLibrary={handleGoLibrary}

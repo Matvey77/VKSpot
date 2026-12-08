@@ -275,4 +275,31 @@ export class Spotify {
       offset += data.items.length
     }
   }
+  async playlistSnapshotId(id: string, signal?: AbortSignal): Promise<string | undefined> {
+    const data = await this.request<{ snapshot_id?: string }>(
+      `/playlists/${id}?fields=snapshot_id`,
+      'GET',
+      undefined,
+      signal,
+    )
+    return data?.snapshot_id
+  }
+  async reorderPlaylistItems(
+    id: string,
+    move: {
+      range_start: number
+      insert_before: number
+      range_length: number
+      snapshot_id?: string
+    },
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    const response = await this.request<{ snapshot_id?: string } | undefined>(
+      `/playlists/${id}/items`,
+      'PUT',
+      move,
+      signal,
+    )
+    return response?.snapshot_id
+  }
 }

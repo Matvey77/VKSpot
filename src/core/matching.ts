@@ -548,6 +548,50 @@ export function assessCandidates(
   return assessCandidatesWithContext(getRowContext(row, rules), row, rules)
 }
 
+/** Evaluates an arbitrary external candidate (e.g. a local audio file) with the same row rules. */
+export function assessTrackCandidate(
+  row: TrackRow,
+  candidate: SpotifyTrack,
+  rules: MatchingRules = defaultMatchingRules,
+): CandidateAssessment {
+  const ctx = getRowContext(row, rules)
+  const versionCheck = hasVersionConflictWithContext(ctx, candidate, rules)
+  const evidence = candidateEvidenceWithContext(
+    ctx,
+    row,
+    candidate,
+    rules,
+    false,
+    versionCheck.candTitleNorm,
+  )
+  const signedDurationDifference =
+    row.source.duration === null || !Number.isFinite(candidate.duration)
+      ? null
+      : Math.round(candidate.duration - row.source.duration)
+  const durationDifference = Number.isFinite(candidate.duration)
+    ? evidence.durationDifference
+    : null
+  const versionConflict = versionCheck.conflict
+  let score = 0
+  if (evidence.artistMatches && evidence.titleMatches && !versionConflict) score += 1000
+  if (evidence.artistMatches && evidence.titleMatches) score += 500
+  if (evidence.titleMatches) score += 250
+  if (evidence.artistMatches) score += 120
+  if (!versionConflict) score += 40
+  if (durationDifference !== null) {
+    score += Math.max(0, 30 - Math.min(30, durationDifference))
+  }
+  return {
+    candidate,
+    artistMatches: evidence.artistMatches,
+    titleMatches: evidence.titleMatches,
+    durationDifference,
+    signedDurationDifference,
+    versionConflict,
+    score,
+  }
+}
+
 export function diagnoseReviewRow(
   row: TrackRow,
   rules: MatchingRules = defaultMatchingRules,

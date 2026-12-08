@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { LibraryFilter } from '../../../core/library'
 import type { SearchResultGroup } from '../../../core/matching'
-import type { Collection } from '../../../shared/types'
+import type { Collection, CollectionStage } from '../../../shared/types'
 
 export type View = 'welcome' | 'library' | 'connections' | 'jobs' | 'settings'
 
@@ -10,6 +10,7 @@ export function useNavigationState(collections: readonly Collection[] | undefine
   const [showGuide, setShowGuide] = useState(false)
   const [collectionId, setCollectionId] = useState('')
   const [openedCollectionId, setOpenedCollectionId] = useState<string | null>(null)
+  const [collectionStage, setCollectionStage] = useState<CollectionStage>('review')
   const [inspectorOverlayOpen, setInspectorOverlayOpen] = useState(false)
   const [focusId, setFocusId] = useState('')
   const [query, setQuery] = useState('')
@@ -33,6 +34,7 @@ export function useNavigationState(collections: readonly Collection[] | undefine
     setQuery('')
     setFilter('all')
     setResultFilter('all')
+    setCollectionStage('review')
   }, [collectionId])
 
   useEffect(() => {
@@ -52,6 +54,14 @@ export function useNavigationState(collections: readonly Collection[] | undefine
   const openCollection = useCallback((id: string) => {
     setCollectionId(id)
     setOpenedCollectionId(id)
+    setCollectionStage('review')
+    setView('library')
+  }, [])
+
+  const openCollectionStage = useCallback((id: string, stage: CollectionStage) => {
+    setCollectionId(id)
+    setOpenedCollectionId(id)
+    setCollectionStage(stage)
     setView('library')
   }, [])
 
@@ -73,6 +83,7 @@ export function useNavigationState(collections: readonly Collection[] | undefine
       setSelected(new Set())
       setFocusId('')
       if (targetId) setOpenedCollectionId(targetId)
+      setCollectionStage('review')
       setView('library')
     },
     [],
@@ -87,6 +98,8 @@ export function useNavigationState(collections: readonly Collection[] | undefine
     setCollectionId,
     openedCollectionId,
     setOpenedCollectionId,
+    collectionStage,
+    setCollectionStage,
     inspectorOverlayOpen: effectiveInspectorOverlayOpen,
     setInspectorOverlayOpen,
     focusId,
@@ -101,6 +114,7 @@ export function useNavigationState(collections: readonly Collection[] | undefine
     setSelected,
     goHome,
     openCollection,
+    openCollectionStage,
     selectCollection,
     openCollectionsOverview,
     openReviewQueue,

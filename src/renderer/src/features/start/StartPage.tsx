@@ -8,7 +8,7 @@ import {
   SearchX,
   Upload,
 } from 'lucide-react'
-import type { Collection } from '../../../../shared/types'
+import type { Collection, CollectionStage } from '../../../../shared/types'
 import { formatCount, formatRecordsCount } from '../../../../shared/ru'
 import type { ViewState } from '../../../../shared/sync'
 import { summarizeCollection, type LibraryFilter } from '../../../../core/library'
@@ -22,6 +22,7 @@ export default function StartPage({
   onImport,
   onVK,
   onLibrary,
+  onStage,
   onSearch,
   onBrowser,
   onResume,
@@ -39,6 +40,7 @@ export default function StartPage({
   onImport: () => void
   onVK: () => void
   onLibrary: () => void
+  onStage?: (stage: CollectionStage) => void
   onSearch: () => void
   onBrowser: () => void
   onResume: (id: string, browser: boolean) => void
@@ -70,6 +72,18 @@ export default function StartPage({
         break
       case 'library':
         onLibrary()
+        break
+      case 'local-stage':
+        if (onStage) onStage('local')
+        else onLibrary()
+        break
+      case 'verify-stage':
+        if (onStage) onStage('verify')
+        else onTransfer()
+        break
+      case 'transfer-stage':
+        if (onStage) onStage('transfer')
+        else onJobs()
         break
       case 'browser':
         onBrowser()

@@ -28,9 +28,8 @@ interface ConnectionsViewProps {
   onConnectSpotify: () => void
   onDisconnectSpotify: () => void
   onOpenSpotifyDev: () => void
-  onPrepareLocal: () => void
-  onOpenSpotifyHelper: () => void
-  onInspectHelper: () => void
+  onOpenSpotifyDesktop: () => void
+  onOpenLocalStage: () => void
 }
 
 export function ConnectionsView({
@@ -52,9 +51,8 @@ export function ConnectionsView({
   onConnectSpotify,
   onDisconnectSpotify,
   onOpenSpotifyDev,
-  onPrepareLocal,
-  onOpenSpotifyHelper,
-  onInspectHelper,
+  onOpenSpotifyDesktop,
+  onOpenLocalStage,
 }: ConnectionsViewProps) {
   const [checkingVK, setCheckingVK] = useState(false)
   const [checkError, setCheckError] = useState<string | null>(null)
@@ -345,30 +343,29 @@ export function ConnectionsView({
             <FileAudio size={28} aria-hidden="true" />
           </div>
           <div className="section-main">
-            <h2>Локальные файлы</h2>
+            <h2>Локальные файлы и настольный Spotify</h2>
             <p>
-              Привяжи файл к записи в коллекции. Подготовка создаёт копии без перекодирования и
-              полный план порядка.
+              Подбор локальных файлов из папки, проверка форматов, подготовка копий с тегами и
+              перенос проходят по шагам внутри открытой коллекции.
             </p>
             <div className="button-row">
-              <button disabled={!collection || !!busy} onClick={onPrepareLocal}>
-                <FolderOpen size={16} aria-hidden="true" />
-                Подготовить файлы
-              </button>
-              <button disabled={!!busy} onClick={onOpenSpotifyHelper}>
-                Открыть Spotify
-              </button>
-              {api.canInspectSpotify && (
-                <button disabled={!!busy} onClick={onInspectHelper}>
-                  Проверить окно Spotify
+              {collection && (
+                <button disabled={!!busy} onClick={onOpenLocalStage}>
+                  <FolderOpen size={16} aria-hidden="true" />
+                  Локальные файлы коллекции
                 </button>
               )}
+              <button disabled={!!busy} onClick={onOpenSpotifyDesktop}>
+                Открыть Spotify
+              </button>
             </div>
             <details className="advanced-options">
               <summary>Как работают локальные файлы</summary>
               <p className="helper-text">
-                Добавление локальных файлов через API недоступно. Добавь подготовленные файлы через
-                приложение Spotify.
+                VKSpot не скачивает аудио из VK — файлы подбираются из твоих папок на диске.
+                Подготовка создаёт копии с чистыми ID3-тегами и меткой коллекции (исходники не
+                изменяются), а при наличии системного ffmpeg может перевести FLAC/OGG/OPUS/WAV в MP3
+                для Spotify Local Files.
               </p>
             </details>
           </div>

@@ -207,8 +207,8 @@ describe('selectNextStep', () => {
       spotifyConnected: false,
     })
     expect(localFilesPending.stage).toBe(2)
-    expect(localFilesPending.title).toBe('Проверь найденные версии')
-    expect(localFilesPending.action).toEqual({ kind: 'library' })
+    expect(localFilesPending.title).toBe('Подбери локальные файлы')
+    expect(localFilesPending.action).toEqual({ kind: 'local-stage' })
   })
 
   it('handles transfer readiness, active transfer, needs-review transfer and completed transfer', () => {
@@ -220,8 +220,8 @@ describe('selectNextStep', () => {
       spotifyConnected: true,
     })
     expect(readyToTransfer.stage).toBe(2)
-    expect(readyToTransfer.title).toBe('Коллекция готова к переносу')
-    expect(readyToTransfer.action).toEqual({ kind: 'transfer' })
+    expect(readyToTransfer.title).toBe('Коллекция готова к проверке')
+    expect(readyToTransfer.action).toEqual({ kind: 'verify-stage' })
 
     const runningTransfer = selectNextStep({
       collection: { id: 'col-1' },
@@ -239,7 +239,7 @@ describe('selectNextStep', () => {
     expect(runningTransfer.stage).toBe(2)
     expect(runningTransfer.title).toBe('Перенос уже работает')
     expect(runningTransfer.description).toBe('Добавлено 5 из 10')
-    expect(runningTransfer.action).toEqual({ kind: 'jobs' })
+    expect(runningTransfer.action).toEqual({ kind: 'transfer-stage' })
 
     const needsReviewTransfer = selectNextStep({
       collection: { id: 'col-1' },
@@ -257,7 +257,7 @@ describe('selectNextStep', () => {
     expect(needsReviewTransfer.stage).toBe(2)
     expect(needsReviewTransfer.title).toBe('Продолжим перенос')
     expect(needsReviewTransfer.description).toBe('Проверьте смешанные треки')
-    expect(needsReviewTransfer.action).toEqual({ kind: 'jobs' })
+    expect(needsReviewTransfer.action).toEqual({ kind: 'transfer-stage' })
 
     const completePlaylist = selectNextStep({
       collection: { id: 'col-1' },
@@ -273,8 +273,8 @@ describe('selectNextStep', () => {
       settings: { searchProvider: 'browser' },
       spotifyConnected: true,
     })
-    expect(completePlaylist.title).toBe('Плейлист создан')
-    expect(completePlaylist.action).toEqual({ kind: 'jobs' })
+    expect(completePlaylist.title).toBe('Плейлист создан и сверен')
+    expect(completePlaylist.action).toEqual({ kind: 'transfer-stage' })
 
     const completeWithLocal = selectNextStep({
       collection: { id: 'col-1' },
@@ -284,14 +284,15 @@ describe('selectNextStep', () => {
           kind: 'transfer',
           state: 'complete',
           localCount: 2,
+          reconcilePhase: 'waiting-local',
           message: 'Плейлист + локальные файлы',
         }),
       ],
       settings: { searchProvider: 'browser' },
       spotifyConnected: true,
     })
-    expect(completeWithLocal.title).toBe('Каталожные треки перенесены')
-    expect(completeWithLocal.action).toEqual({ kind: 'jobs' })
+    expect(completeWithLocal.title).toBe('Заверши перенос локальных файлов')
+    expect(completeWithLocal.action).toEqual({ kind: 'transfer-stage' })
   })
 })
 

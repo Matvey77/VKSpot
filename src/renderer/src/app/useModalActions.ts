@@ -41,7 +41,6 @@ export function useModalActions({
   const [preview, setPreview] = useState<ImportPreview | null>(null)
   const [repairTarget, setRepairTarget] = useState<Collection | null>(null)
   const [repairPreview, setRepairPreview] = useState<ImportPreview | null>(null)
-  const [confirmTransfer, setConfirmTransfer] = useState(false)
 
   useEffect(() => {
     if (!recentExportId) return
@@ -140,15 +139,6 @@ export function useModalActions({
     [run],
   )
 
-  const startTransfer = useCallback(async () => {
-    if (!currentId) return
-    const id = await run('transfer', () => api.startTransfer(currentId))
-    if (id) {
-      setConfirmTransfer(false)
-      setView('jobs')
-    }
-  }, [currentId, run, setView])
-
   return {
     spotifyPanel,
     setSpotifyPanel,
@@ -164,8 +154,6 @@ export function useModalActions({
     setRepairTarget,
     repairPreview,
     setRepairPreview,
-    confirmTransfer,
-    setConfirmTransfer,
     importFile,
     saveImport,
     openRepair,
@@ -173,6 +161,5 @@ export function useModalActions({
     selectRepairFile,
     extractVKForRepair,
     confirmRepair,
-    startTransfer,
   }
 }

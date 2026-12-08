@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { Bridge, IpcEventMap, IpcInvokeMap } from '../shared/ipc'
 import type { Result } from '../shared/types'
 
@@ -23,7 +23,7 @@ function subscribe<K extends keyof IpcEventMap>(
 }
 
 const bridge: Bridge = {
-  canInspectSpotify: process.platform === 'win32',
+  getPathForFile: (file) => webUtils.getPathForFile(file),
   state: () => invoke('state'),
   syncState: (cursor) => invoke('syncState', cursor),
   previewImport: () => invoke('previewImport'),
@@ -37,6 +37,14 @@ const bridge: Bridge = {
   confirmMetadataMatches: (id, ids) => invoke('confirmMetadataMatches', id, ids),
   undo: (id) => invoke('undo', id),
   linkFile: (id, row) => invoke('linkFile', id, row),
+  scanLocalFolder: (id, options) => invoke('scanLocalFolder', id, options),
+  batchLinkLocalFiles: (id, items) => invoke('batchLinkLocalFiles', id, items),
+  requestLocalPreview: (filePath) => invoke('requestLocalPreview', filePath),
+  inspectLocalPreflight: (id) => invoke('inspectLocalPreflight', id),
+  refreshLocalHashes: (id, rowIds) => invoke('refreshLocalHashes', id, rowIds),
+  detectFfmpeg: (customPath) => invoke('detectFfmpeg', customPath),
+  pickFolder: (title) => invoke('pickFolder', title),
+  prepareLocalBundle: (id, options) => invoke('prepareLocalBundle', id, options),
   saveSettings: (s) => invoke('saveSettings', s),
   connectSpotify: () => invoke('connectSpotify'),
   disconnectSpotify: () => invoke('disconnectSpotify'),
@@ -45,10 +53,11 @@ const bridge: Bridge = {
   reloadSpotifyBrowser: (owner) => invoke('reloadSpotifyBrowser', owner),
   continueSearchInBrowser: (id) => invoke('continueSearchInBrowser', id),
   startSearch: (id, rows, background) => invoke('startSearch', id, rows, background),
-  startTransfer: (id) => invoke('startTransfer', id),
+  startTransfer: (id, options) => invoke('startTransfer', id, options),
   controlJob: (id, a) => invoke('controlJob', id, a),
   archiveJob: (id) => invoke('archiveJob', id),
   archiveFinishedJobs: () => invoke('archiveFinishedJobs'),
+  inspectPlaylistDiff: (id) => invoke('inspectPlaylistDiff', id),
   reconcileMixed: (id) => invoke('reconcileMixed', id),
   recoverPlaylist: (id, playlistId) => invoke('recoverPlaylist', id, playlistId),
   openVK: () => invoke('openVK'),
@@ -58,7 +67,8 @@ const bridge: Bridge = {
   cancelVKExtraction: () => invoke('cancelVKExtraction'),
   clearVK: () => invoke('clearVK'),
   prepareLocal: (id) => invoke('prepareLocal', id),
-  helper: (a) => invoke('helper', a),
+  openSpotifyDesktop: (playlistId) => invoke('openSpotifyDesktop', playlistId),
+  openPreparedFolder: (folderPath) => invoke('openPreparedFolder', folderPath),
   openExternal: (url) => invoke('openExternal', url),
   playVKTrack: (track) => invoke('playVKTrack', track),
   pauseVKTrack: () => invoke('pauseVKTrack'),
@@ -73,5 +83,6 @@ const bridge: Bridge = {
   onVKAudioState: (callback) => subscribe('vk-audio-state', callback),
   onSpotifyEmbedError: (callback) => subscribe('spotify-embed-error', callback),
   onInspectorEscape: (callback) => subscribe('inspector-escape', callback),
+  onLocalPrepareProgress: (callback) => subscribe('local-prepare-progress', callback),
 }
 contextBridge.exposeInMainWorld('vkspot', bridge)

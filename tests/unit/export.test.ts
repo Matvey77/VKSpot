@@ -115,6 +115,23 @@ describe('collection exportText', () => {
     ])
   })
 
+  it('exports local-pending queue in TXT and CSV formats', () => {
+    const collection = sampleCollection()
+    collection.rows[2].working.excluded = false
+    collection.rows[2].working.destination = 'unresolved'
+    collection.rows[2].working.localPending = true
+    collection.rows[2].working.version = 'Demo'
+
+    const txt = exportText(collection, 'local-pending-txt')
+    expect(txt).toBe('Skip Artist - Skip Track (Demo) [2:00]\n')
+
+    const csv = exportText(collection, 'local-pending-csv')
+    expect(csv.startsWith('\uFEFF')).toBe(true)
+    expect(csv).toContain('Skip Artist')
+    expect(csv).toContain('Skip Track')
+    expect(csv).not.toContain('Artist One')
+  })
+
   it('throws on unknown export format instead of silently emitting M3U8', () => {
     const collection = sampleCollection()
     expect(() => exportText(collection, 'xml' as ExportFormat)).toThrow('Неизвестный формат')

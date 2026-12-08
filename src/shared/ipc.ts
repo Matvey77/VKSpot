@@ -2,13 +2,21 @@ import type { StateCursor, StateSync } from './sync'
 import type {
   AppState,
   ExportFormat,
+  FfmpegStatus,
   ImportPreview,
+  LocalFolderMatchReport,
+  LocalPreflightReport,
+  PlaylistDiffReport,
+  PrepareLocalOptions,
+  PrepareLocalProgressEvent,
+  PreparedBundleResult,
   ProxyTestResult,
   Result,
   Settings,
   SpotifyConnectionStatus,
   SpotifyEmbedErrorEvent,
   SpotifyPreviewResult,
+  StartTransferOptions,
   VKAudioStateEvent,
   VKExportProgress,
   VKExtractOptions,
@@ -34,6 +42,26 @@ export type IpcInvokeMap = {
   confirmMetadataMatches: { args: [collectionId: string, ids: string[]]; result: number }
   undo: { args: [collectionId: string]; result: boolean }
   linkFile: { args: [collectionId: string, rowId: string]; result: void }
+  scanLocalFolder: {
+    args: [
+      collectionId: string,
+      options?: { folderPath?: string; paths?: string[]; includeUnresolved?: boolean },
+    ]
+    result: LocalFolderMatchReport | null
+  }
+  batchLinkLocalFiles: {
+    args: [collectionId: string, items: { rowId: string; path: string }[]]
+    result: number
+  }
+  requestLocalPreview: { args: [filePath: string]; result: { url: string; mimeType: string } }
+  inspectLocalPreflight: { args: [collectionId: string]; result: LocalPreflightReport }
+  refreshLocalHashes: { args: [collectionId: string, rowIds: string[]]; result: number }
+  detectFfmpeg: { args: [customPath?: string]; result: FfmpegStatus }
+  pickFolder: { args: [title?: string]; result: string | null }
+  prepareLocalBundle: {
+    args: [collectionId: string, options?: PrepareLocalOptions]
+    result: PreparedBundleResult | null
+  }
   saveSettings: { args: [settings: Settings]; result: void }
   connectSpotify: { args: []; result: void }
   disconnectSpotify: { args: []; result: void }
@@ -48,10 +76,11 @@ export type IpcInvokeMap = {
     args: [collectionId: string, rowIds: string[], background?: boolean]
     result: string
   }
-  startTransfer: { args: [collectionId: string]; result: string }
+  startTransfer: { args: [collectionId: string, options?: StartTransferOptions]; result: string }
   controlJob: { args: [id: string, action: 'pause' | 'resume']; result: void }
   archiveJob: { args: [id: string]; result: void }
   archiveFinishedJobs: { args: []; result: number }
+  inspectPlaylistDiff: { args: [id: string]; result: PlaylistDiffReport }
   reconcileMixed: { args: [id: string]; result: void }
   recoverPlaylist: { args: [id: string, playlistId: string]; result: void }
   openVK: { args: []; result: void }
@@ -61,7 +90,8 @@ export type IpcInvokeMap = {
   cancelVKExtraction: { args: []; result: void }
   clearVK: { args: []; result: void }
   prepareLocal: { args: [id: string]; result: string | null }
-  helper: { args: [action: 'inspect' | 'open-spotify']; result: string }
+  openSpotifyDesktop: { args: [playlistId?: string]; result: void }
+  openPreparedFolder: { args: [folderPath: string]; result: void }
   openExternal: { args: [url: string]; result: void }
   playVKTrack: { args: [track: VKPlayTrackRequest]; result: { playing: boolean; error?: string } }
   pauseVKTrack: { args: []; result: { playing: boolean } }
@@ -79,16 +109,18 @@ export type IpcEventMap = {
   'vk-audio-state': [state: VKAudioStateEvent]
   'spotify-embed-error': [event: SpotifyEmbedErrorEvent]
   'inspector-escape': []
+  'local-prepare-progress': [progress: PrepareLocalProgressEvent | null]
 }
 
 export type Bridge = {
-  canInspectSpotify: boolean
+  getPathForFile(file: File): string
   onChange(callback: () => void): () => void
   onVKProgress(callback: (progress: VKExportProgress | null) => void): () => void
   onVKAudioProgress(callback: (message: string) => void): () => void
   onVKAudioState(callback: (state: VKAudioStateEvent) => void): () => void
   onSpotifyEmbedError(callback: (event: SpotifyEmbedErrorEvent) => void): () => void
   onInspectorEscape(callback: () => void): () => void
+  onLocalPrepareProgress(callback: (progress: PrepareLocalProgressEvent | null) => void): () => void
 } & {
   [K in keyof IpcInvokeMap]: (
     ...args: IpcInvokeMap[K]['args']

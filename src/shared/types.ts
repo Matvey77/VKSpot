@@ -21,15 +21,21 @@ export type SpotifyTrack = {
   album: string
 }
 
+export type LocalFileCompatibility = 'ready' | 'needs-tags' | 'needs-transcode'
+
 export type LocalFile = {
   path: string
   sha256: string
   artist: string
   title: string
+  album?: string
   duration: number | null
   codec: string
+  container?: string
+  lossless?: boolean
   bitrate: number | null
   size: number
+  compatibility?: LocalFileCompatibility
 }
 
 export type Working = {
@@ -101,6 +107,16 @@ export type Settings = {
   checkConnectionsOnStartup: boolean
   searchProvider: 'browser' | 'api'
   theme: 'light' | 'dark'
+  ffmpegPath?: string
+}
+
+export type PreparedLocalTag = {
+  artist: string
+  title: string
+  album: string
+  duration: number | null
+  filename: string
+  transcoded: boolean
 }
 
 export type PlanItem = {
@@ -112,7 +128,10 @@ export type PlanItem = {
   destination: 'spotify' | 'local'
   uri: string | null
   local: LocalFile | null
+  prepared?: PreparedLocalTag
 }
+
+export type ReconcilePhase = 'idle' | 'waiting-local' | 'reordering' | 'verified'
 
 export type Job = {
   id: string
@@ -123,6 +142,12 @@ export type Job = {
   total: number
   message: string
   playlistId?: string
+  playlistName?: string
+  localBundleFolder?: string
+  localAlbumTag?: string
+  reconcilePhase?: ReconcilePhase
+  reconcileCursor?: number
+  reconcileTotal?: number
   rowIds: string[]
   plan?: PlanItem[]
   retryAt?: number
@@ -202,7 +227,160 @@ export type ImportPreview = {
   }
 }
 
-export type ExportFormat = 'archive' | 'raw-json' | 'csv' | 'm3u8' | 'plan'
+export type ExportFormat =
+  'archive' | 'raw-json' | 'csv' | 'm3u8' | 'plan' | 'local-pending-txt' | 'local-pending-csv'
+
+export type CollectionStage = 'review' | 'local' | 'verify' | 'transfer'
+
+export type ScannedLocalFile = {
+  path: string
+  fileName: string
+  ext: string
+  artist: string
+  title: string
+  album: string
+  duration: number | null
+  codec: string
+  container: string
+  lossless: boolean
+  bitrate: number | null
+  size: number
+  compatibility: LocalFileCompatibility
+}
+
+export type LocalMatchReason =
+  'exact' | 'filename-only' | 'duration' | 'version' | 'ambiguous' | 'partial'
+
+export type LocalMatchCandidate = {
+  file: ScannedLocalFile
+  matchedBy: 'tags' | 'filename'
+  artistMatches: boolean
+  titleMatches: boolean
+  versionConflict: boolean
+  durationDifference: number | null
+  score: number
+}
+
+export type LocalRowMatch = {
+  rowId: string
+  position: number
+  artist: string
+  title: string
+  version: string
+  sourceDuration: number | null
+  kind: 'exact' | 'review' | 'unmatched'
+  reason: LocalMatchReason | null
+  best: LocalMatchCandidate | null
+  candidates: LocalMatchCandidate[]
+}
+
+export type LocalFolderMatchReport = {
+  folderPath: string
+  scannedFileCount: number
+  skippedFileCount: number
+  exact: LocalRowMatch[]
+  review: LocalRowMatch[]
+  unmatched: LocalRowMatch[]
+}
+
+export type FfmpegStatus = {
+  available: boolean
+  path: string
+  version: string
+  hasMp3Encoder: boolean
+  error?: string
+}
+
+export type LocalPreflightIssue =
+  'missing-file' | 'not-regular-file' | 'hash-changed' | 'unsupported-format' | 'missing-tags'
+
+export type LocalPreflightItem = {
+  rowId: string
+  position: number
+  artist: string
+  title: string
+  version: string
+  path: string
+  ext: string
+  codec: string
+  compatibility: LocalFileCompatibility
+  issues: LocalPreflightIssue[]
+  message: string
+}
+
+export type LocalPreflightReport = {
+  totalLocal: number
+  readyCount: number
+  needsTranscodeCount: number
+  needsTagsCount: number
+  missingCount: number
+  hashChangedCount: number
+  duplicateCount: number
+  ffmpeg: FfmpegStatus
+  items: LocalPreflightItem[]
+  blockingCount: number
+}
+
+export type PrepareLocalOptions = {
+  targetParentDir?: string
+  transcodeUnsupported?: boolean
+  writeTags?: boolean
+}
+
+export type PrepareLocalProgressEvent = {
+  processed: number
+  total: number
+  currentFile: string
+  phase: 'copy' | 'transcode' | 'tag' | 'manifest'
+}
+
+export type RepeatManualItem = {
+  position: number
+  artist: string
+  title: string
+  count: number
+}
+
+export type PreparedBundleResult = {
+  folderPath: string
+  albumTag: string
+  preparedCount: number
+  transcodedCount: number
+  preparedByRowId: Record<string, PreparedLocalTag>
+  repeatManualItems: RepeatManualItem[]
+}
+
+export type StartTransferOptions = {
+  playlistName?: string
+  localBundle?: {
+    folderPath: string
+    albumTag: string
+    preparedByRowId: Record<string, PreparedLocalTag>
+  }
+}
+
+export type PlaylistDiffMissingItem = {
+  rowId: string
+  position: number
+  artist: string
+  title: string
+  version: string
+  destination: 'spotify' | 'local'
+  filename?: string
+  albumTag?: string
+}
+
+export type PlaylistDiffReport = {
+  actualCount: number
+  expectedCount: number
+  catalogOk: boolean
+  catalogMismatchMessage?: string
+  matchedLocalCount: number
+  expectedLocalCount: number
+  missingItems: PlaylistDiffMissingItem[]
+  extraUris: string[]
+  readyToReorder: boolean
+}
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string }
 

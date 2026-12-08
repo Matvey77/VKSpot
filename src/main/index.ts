@@ -1,14 +1,15 @@
-import { app, BrowserWindow, dialog, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, protocol, session, shell } from 'electron'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveResource } from './platform/files'
+import { LOCAL_PREVIEW_SCHEME, LocalPreviewService } from './platform/local-preview'
 import { registerIpc } from './ipc/register'
 import { resolveDevRendererUrl } from './ipc/router'
 import { Jobs } from './jobs/runner'
 import { configureSpotifyNetwork, configureVKNetwork } from './platform/network'
 import { proxySchema } from '../shared/model'
 import { humanizeNetworkError } from '../shared/ru'
-import type { SpotifyEmbedErrorEvent } from '../shared/types'
+import type { PrepareLocalProgressEvent, SpotifyEmbedErrorEvent } from '../shared/types'
 import { Spotify } from './integrations/spotify/api'
 import { SpotifyBrowser } from './integrations/spotify/browser'
 import { SpotifyConnectionChecker } from './integrations/spotify/connection'
@@ -32,10 +33,23 @@ let spotifyBrowser: SpotifyBrowser
 let spotifyPreview: SpotifyPreviewService
 let vkAudio: VKAudioPlayer
 let vkSession: VKSessionManager
+let localPreview: LocalPreviewService
 
 const changed = () => {
   if (main && !main.isDestroyed()) main.webContents.send('vkspot:change')
 }
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: LOCAL_PREVIEW_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      stream: true,
+      supportFetchAPI: false,
+    },
+  },
+])
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 
@@ -51,6 +65,8 @@ app
     const dataPath = app.getPath('userData')
     mkdirSync(dataPath, { recursive: true })
     store = new Store(join(dataPath, 'collection.db'))
+    localPreview = new LocalPreviewService(store)
+    localPreview.registerProtocol()
 
     const startupSettings = store.settings()
     const spotifyProxy = proxySchema.safeParse(startupSettings.spotifyProxy)
@@ -265,11 +281,17 @@ app
       jobs,
       spotifyBrowser,
       spotifyPreview,
+      localPreview,
       vkAudio,
       vkSession,
       vkDiagnostics,
       dataPath,
       changed,
+      onLocalPrepareProgress: (progress: PrepareLocalProgressEvent | null) => {
+        if (main && !main.isDestroyed()) {
+          main.webContents.send('vkspot:local-prepare-progress', progress)
+        }
+      },
       rendererFilePath,
       devRendererUrl,
     })

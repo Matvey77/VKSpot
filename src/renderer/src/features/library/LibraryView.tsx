@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Link2, Undo2, Upload } from 'lucide-react'
-import type { Collection, Working } from '../../../../shared/types'
-import type { ViewState } from '../../../../shared/sync'
+import type { Collection, CollectionStage, Working } from '../../../../shared/types'
+import type { JobSummary, ViewState } from '../../../../shared/sync'
+import { CollectionStageBar } from '../transfer/CollectionStageBar'
 import type { ReviewReason, SearchResultGroup } from '../../../../core/matching'
 import {
   analyzeRow,
@@ -74,6 +75,8 @@ export interface LibraryViewProps {
   recentExportId: string | null
   onDismissRecentExport: () => void
   counts?: Record<Filter, number>
+  transferJob?: JobSummary
+  onSelectStage?: (stage: CollectionStage) => void
   focusId: string
   onFocusIdChange: (id: string) => void
   query: string
@@ -96,6 +99,7 @@ export interface LibraryViewProps {
   onPatch: (ids: string[], value: Partial<Working>) => Promise<boolean>
   onConfirmMetadata: (ids: string[]) => Promise<boolean>
   onLinkFile: (rowId: string) => Promise<boolean>
+  onBatchLinkLocal?: (items: { rowId: string; path: string }[]) => Promise<number | undefined>
   onOpenExternal: (url: string) => void
   onBackToOverview?: () => void
   onInspectorOverlayChange?: (open: boolean) => void
@@ -109,6 +113,8 @@ export function LibraryView({
   recentExportId,
   onDismissRecentExport,
   counts,
+  transferJob,
+  onSelectStage,
   focusId,
   onFocusIdChange,
   query,
@@ -131,6 +137,7 @@ export function LibraryView({
   onPatch,
   onConfirmMetadata,
   onLinkFile,
+  onBatchLinkLocal,
   onOpenExternal,
   onBackToOverview,
   onInspectorOverlayChange,
@@ -492,6 +499,22 @@ export function LibraryView({
   }, [])
 
   const canSearch = data.settings.searchProvider === 'browser' || data.spotify.connected
+  const unresolvedNonLocal = summary.destinations.unresolved + summary.destinations.deferred
+  const localPendingCount = summary.destinations['local-pending']
+  const nextStageLabel = transferJob
+    ? 'Перенос в Spotify'
+    : unresolvedNonLocal === 0 && localPendingCount > 0
+      ? `Локальные файлы (${formatCount(localPendingCount)})`
+      : unresolvedNonLocal === 0 && localPendingCount === 0
+        ? 'Проверка коллекции'
+        : 'Завершить разбор'
+  const nextStageHint = transferJob
+    ? 'Открыть экран переноса этой коллекции в Spotify.'
+    : unresolvedNonLocal === 0 && localPendingCount > 0
+      ? 'Разбор завершён. Переходи к подбору локальных файлов.'
+      : unresolvedNonLocal === 0 && localPendingCount === 0
+        ? 'Все записи готовы. Переходи к финальной проверке перед переносом.'
+        : `Осталось разобрать: ${formatCount(unresolvedNonLocal)}. Выбери Spotify, «Нужен локальный файл» или «Исключить».`
 
   return (
     <>
@@ -513,16 +536,12 @@ export function LibraryView({
           <div className="heading-actions library-actions">
             <ExplainedButton
               className="primary"
-              hintLabel="Перенос в Spotify"
-              hint={
-                data.spotify.connected
-                  ? 'Проверить состав и создать приватный плейлист.'
-                  : 'Для создания плейлиста подключи Spotify API. Поиск через страницу работает отдельно.'
-              }
+              hintLabel="Следующий этап переноса"
+              hint={nextStageHint}
               reason={busy ? 'Дождись завершения текущего действия.' : undefined}
               onClick={onTransferClick}
             >
-              {data.spotify.connected ? 'Проверить перенос' : 'Подключить для переноса'}
+              {nextStageLabel}
               <ArrowRight size={16} aria-hidden="true" />
             </ExplainedButton>
             <IconButton title="Отменить последнюю правку" disabled={!!busy} onClick={onUndo}>
@@ -542,6 +561,14 @@ export function LibraryView({
           </div>
         )}
       </div>
+      {collection && onSelectStage && (
+        <CollectionStageBar
+          stage="review"
+          summary={summary}
+          transferJob={transferJob}
+          onSelectStage={onSelectStage}
+        />
+      )}
       {!collection ? (
         <LibraryEmptyState busy={!!busy} onImportFile={onImportFile} onOpenVK={onOpenVK} />
       ) : (
@@ -677,6 +704,11 @@ export function LibraryView({
                   onPatch={(value) => onPatch([focused.id], value)}
                   onQuickDecision={handleInspectorDecision}
                   onLink={() => void onLinkFile(focused.id)}
+                  onDropLocalFile={
+                    onBatchLinkLocal
+                      ? (filePath) => void onBatchLinkLocal([{ rowId: focused.id, path: filePath }])
+                      : undefined
+                  }
                   onSearch={() => onSearch([focused.id])}
                   onExternal={onOpenExternal}
                   onOpenVK={onOpenVKWindow ?? onOpenVK}

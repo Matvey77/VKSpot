@@ -24,6 +24,8 @@ export const exportFormatSchema = z.enum([
   'csv',
   'm3u8',
   'plan',
+  'local-pending-txt',
+  'local-pending-csv',
 ]) satisfies z.ZodType<ExportFormat>
 
 export const rawTrackSchema = z.object({
@@ -45,16 +47,76 @@ export const spotifyTrackSchema = z.object({
   album: z.string().max(2000).default(''),
 }) satisfies z.ZodType<SpotifyTrack>
 
+export const localFileCompatibilitySchema = z.enum(['ready', 'needs-tags', 'needs-transcode'])
+
 export const localFileSchema = z.object({
   path: z.string().max(4096),
   sha256: z.string().max(128),
   artist: z.string().max(2000),
   title: z.string().max(2000),
+  album: z.string().max(2000).optional(),
   duration: z.number().finite().nonnegative().nullable(),
   codec: z.string().max(200),
+  container: z.string().max(200).optional(),
+  lossless: z.boolean().optional(),
   bitrate: z.number().finite().nonnegative().nullable(),
   size: z.number().int().nonnegative(),
+  compatibility: localFileCompatibilitySchema.optional(),
 }) satisfies z.ZodType<LocalFile>
+
+export const preparedLocalTagSchema = z.object({
+  artist: z.string().max(2000),
+  title: z.string().max(2000),
+  album: z.string().max(500),
+  duration: z.number().finite().nonnegative().nullable(),
+  filename: z.string().max(500),
+  transcoded: z.boolean(),
+})
+
+export const scanLocalFolderOptionsSchema = z
+  .object({
+    folderPath: z.string().max(4096).optional(),
+    paths: z.array(z.string().max(4096)).max(5000).optional(),
+    includeUnresolved: z.boolean().optional(),
+  })
+  .strict()
+  .optional()
+
+export const batchLinkLocalItemsSchema = z
+  .array(
+    z
+      .object({
+        rowId: z.string().uuid(),
+        path: z.string().min(1).max(4096),
+      })
+      .strict(),
+  )
+  .min(1)
+  .max(20_000)
+
+export const prepareLocalOptionsSchema = z
+  .object({
+    targetParentDir: z.string().max(4096).optional(),
+    transcodeUnsupported: z.boolean().optional(),
+    writeTags: z.boolean().optional(),
+  })
+  .strict()
+  .optional()
+
+export const startTransferOptionsSchema = z
+  .object({
+    playlistName: z.string().trim().min(1).max(200).optional(),
+    localBundle: z
+      .object({
+        folderPath: z.string().min(1).max(4096),
+        albumTag: z.string().min(1).max(200),
+        preparedByRowId: z.record(z.string().uuid(), preparedLocalTagSchema),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .optional()
 
 export const workingSchema = z.object({
   artist: z.string().max(2000),
@@ -200,4 +262,5 @@ export const settingsSchema = z.object({
   checkConnectionsOnStartup: z.boolean().default(true),
   searchProvider: z.enum(['browser', 'api']).default('browser'),
   theme: z.enum(['light', 'dark']),
+  ffmpegPath: z.string().trim().max(4096).default(''),
 }) satisfies z.ZodType<Settings>

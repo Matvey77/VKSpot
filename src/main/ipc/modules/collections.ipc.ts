@@ -1,13 +1,22 @@
 import { z } from 'zod'
 import {
+  batchLinkLocalItemsSchema,
   collectionSchema,
   completenessSchema,
   rawTrackSchema,
+  scanLocalFolderOptionsSchema,
   workingPatchSchema,
   type AppState,
 } from '../../../shared/model'
 import type { StateSync } from '../../../shared/sync'
-import { exportCollectionDialog, linkFileDialog, previewImportDialog } from '../../platform/files'
+import {
+  exportCollectionDialog,
+  inspectLocalPreflight,
+  linkFileDialog,
+  previewImportDialog,
+  refreshLocalHashes,
+} from '../../platform/files'
+import { batchLinkLocalFiles, scanLocalFolderDialog } from '../../platform/local-scanner'
 import { markTracksValidated } from '../../../core/collection'
 import type { IpcHandler, IpcServices } from '../register'
 
@@ -31,8 +40,17 @@ const previewSchema = z.object({
 })
 
 export function registerCollectionsIpc(handler: IpcHandler, services: IpcServices): void {
-  const { main, store, spotifyConnection, jobs, spotifyBrowser, vkSession, dataPath, changed } =
-    services
+  const {
+    main,
+    store,
+    spotifyConnection,
+    jobs,
+    spotifyBrowser,
+    localPreview,
+    vkSession,
+    dataPath,
+    changed,
+  } = services
 
   handler('syncState', (cursor): StateSync => ({
     ...store.collectionSync(
@@ -126,5 +144,41 @@ export function registerCollectionsIpc(handler: IpcHandler, services: IpcService
   handler('linkFile', async (id, rowId) => {
     await linkFileDialog(main, store, id, rowId)
     changed()
+  })
+
+  handler('scanLocalFolder', (id, options) =>
+    scanLocalFolderDialog(
+      main,
+      store,
+      localPreview,
+      uuid.parse(id),
+      scanLocalFolderOptionsSchema.parse(options),
+    ),
+  )
+
+  handler('batchLinkLocalFiles', async (id, items) => {
+    const count = await batchLinkLocalFiles(
+      store,
+      uuid.parse(id),
+      batchLinkLocalItemsSchema.parse(items),
+    )
+    changed()
+    return count
+  })
+
+  handler('requestLocalPreview', (filePath) =>
+    localPreview.issuePreview(z.string().min(1).max(4096).parse(filePath)),
+  )
+
+  handler('inspectLocalPreflight', (id) => inspectLocalPreflight(store, uuid.parse(id)))
+
+  handler('refreshLocalHashes', async (id, rowIds) => {
+    const count = await refreshLocalHashes(
+      store,
+      uuid.parse(id),
+      z.array(uuid).min(1).parse(rowIds),
+    )
+    changed()
+    return count
   })
 }

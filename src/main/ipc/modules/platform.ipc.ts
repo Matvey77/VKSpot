@@ -1,6 +1,14 @@
 import { z } from 'zod'
-import { proxySchema, settingsSchema } from '../../../shared/model'
-import { executeSpotifyHelper, openExternalSafely, prepareLocalDialog } from '../../platform/files'
+import { prepareLocalOptionsSchema, proxySchema, settingsSchema } from '../../../shared/model'
+import { detectFfmpeg } from '../../platform/ffmpeg'
+import {
+  openExternalSafely,
+  openPreparedFolder,
+  openSpotifyDesktop,
+  pickFolderDialog,
+  prepareLocalBundle,
+  prepareLocalDialog,
+} from '../../platform/files'
 import { configureSpotifyNetwork, configureVKNetwork, testProxy } from '../../platform/network'
 import type { IpcHandler, IpcServices } from '../register'
 
@@ -15,6 +23,7 @@ export function registerPlatformIpc(handler: IpcHandler, services: IpcServices):
     vkSession,
     jobs,
     changed,
+    onLocalPrepareProgress,
   } = services
 
   handler('saveSettings', async (settings) => {
@@ -52,6 +61,24 @@ export function registerPlatformIpc(handler: IpcHandler, services: IpcServices):
     testProxy(proxySchema.parse(proxyUrl), z.enum(['spotify', 'vk']).optional().parse(target)),
   )
 
+  handler('detectFfmpeg', (customPath) =>
+    detectFfmpeg(z.string().max(4096).optional().parse(customPath) ?? store.settings().ffmpegPath),
+  )
+
+  handler('pickFolder', (title) => pickFolderDialog(main, title))
+
   handler('prepareLocal', (id) => prepareLocalDialog(main, store, id))
-  handler('helper', (action) => executeSpotifyHelper(action))
+
+  handler('prepareLocalBundle', (id, options) =>
+    prepareLocalBundle(
+      main,
+      store,
+      id,
+      prepareLocalOptionsSchema.parse(options) ?? {},
+      onLocalPrepareProgress,
+    ),
+  )
+
+  handler('openSpotifyDesktop', (playlistId) => openSpotifyDesktop(playlistId))
+  handler('openPreparedFolder', (folderPath) => openPreparedFolder(store, folderPath))
 }

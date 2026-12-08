@@ -1,5 +1,6 @@
 import { stringify } from 'csv-stringify/sync'
 import type { Collection, ExportFormat } from '../../shared/types'
+import { formatDuration } from '../library'
 import { makePlan } from './transfer-plan'
 
 export function csvExport(collection: Collection): string {
@@ -71,6 +72,50 @@ export function exportText(collection: Collection, format: ExportFormat): string
         })
         .join('\n') +
       '\n'
+    )
+  }
+  if (format === 'local-pending-txt') {
+    const clean = (value: string) => value.replace(/[\r\n]+/g, ' ').trim()
+    const rows = collection.rows.filter(
+      (r) =>
+        !r.working.excluded && r.working.destination === 'unresolved' && r.working.localPending,
+    )
+    return (
+      rows
+        .map((r) => {
+          const artist = clean(r.working.artist)
+          const title = clean(r.working.title)
+          const version = clean(r.working.version)
+          const fullTitle =
+            version && !title.toLowerCase().includes(version.toLowerCase())
+              ? `${title} (${version})`
+              : title
+          const base = artist && fullTitle ? `${artist} - ${fullTitle}` : artist || fullTitle
+          const dur = r.source.duration !== null ? ` [${formatDuration(r.source.duration)}]` : ''
+          return `${base}${dur}`
+        })
+        .join('\n') + (rows.length ? '\n' : '')
+    )
+  }
+  if (format === 'local-pending-csv') {
+    const rows = collection.rows.filter(
+      (r) =>
+        !r.working.excluded && r.working.destination === 'unresolved' && r.working.localPending,
+    )
+    return (
+      '\uFEFF' +
+      stringify(
+        rows.map((r) => ({
+          position: r.position,
+          artist: r.working.artist,
+          title: r.working.title,
+          version: r.working.version,
+          duration: r.source.duration ?? '',
+          availability: r.source.availability,
+          note: r.working.note,
+        })),
+        { header: true, quoted: true },
+      )
     )
   }
   const exhaustive: never = format

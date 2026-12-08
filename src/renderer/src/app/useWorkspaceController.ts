@@ -2,7 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { summarizeCollection } from '../../../core/library'
 import { reviewGroup } from '../../../core/matching'
 import { stripIpcErrorPrefix } from '../../../shared/ru'
-import type { ExportFormat, Result, VKExportProgress, Working } from '../../../shared/types'
+import type {
+  ExportFormat,
+  PrepareLocalProgressEvent,
+  RepeatManualItem,
+  Result,
+  VKExportProgress,
+  Working,
+} from '../../../shared/types'
+import type { StartPipelineTransferInput } from '../features/transfer/VerifyCollectionStage'
 import { api } from '../state/api'
 import { clearCollectionDrafts, draftsStore } from '../state/drafts'
 import { useAppState } from '../state/useAppState'
@@ -22,6 +30,8 @@ function resolveBusy(ops: readonly ActiveOp[]): string {
 export function useWorkspaceController() {
   const [vkExpected, setVKExpected] = useState('')
   const [vkProgress, setVKProgress] = useState<VKExportProgress | null>(null)
+  const [prepareProgress, setPrepareProgress] = useState<PrepareLocalProgressEvent | null>(null)
+  const [repeatManualItems, setRepeatManualItems] = useState<RepeatManualItem[]>([])
   const [notice, setNotice] = useState<{ message: string; error: boolean } | null>(null)
   const [busy, setBusy] = useState('')
 
@@ -40,6 +50,7 @@ export function useWorkspaceController() {
   }, [data?.settings.theme])
 
   useEffect(() => api.onVKProgress(setVKProgress), [])
+  useEffect(() => api.onLocalPrepareProgress(setPrepareProgress), [])
 
   const vkExpectedCount = vkExpected.trim() ? Number(vkExpected) : null
   const invalidVKCount =
@@ -213,6 +224,69 @@ export function useWorkspaceController() {
     [currentId, readState, run],
   )
 
+  const batchLinkLocalFiles = useCallback(
+    async (items: { rowId: string; path: string }[]): Promise<number | undefined> => {
+      if (!currentId || !items.length) return undefined
+      const count = await run(
+        'batch-link',
+        () => api.batchLinkLocalFiles(currentId, items),
+        `Привязано локальных файлов: ${items.length}. Можно отменить по Ctrl+Z.`,
+      )
+      return count
+    },
+    [currentId, run],
+  )
+
+  const startPipelineTransfer = useCallback(
+    async (input: StartPipelineTransferInput): Promise<void> => {
+      if (!currentId) return
+      let localBundle:
+        | {
+            folderPath: string
+            albumTag: string
+            preparedByRowId: Record<
+              string,
+              {
+                artist: string
+                title: string
+                album: string
+                duration: number | null
+                filename: string
+                transcoded: boolean
+              }
+            >
+          }
+        | undefined
+      setRepeatManualItems([])
+      if (input.hasLocal) {
+        const prepared = await run('prepare', () =>
+          api.prepareLocalBundle(currentId, {
+            targetParentDir: input.targetParentDir,
+            transcodeUnsupported: input.transcodeUnsupported,
+            writeTags: true,
+          }),
+        )
+        if (!prepared) return
+        setRepeatManualItems(prepared.repeatManualItems)
+        localBundle = {
+          folderPath: prepared.folderPath,
+          albumTag: prepared.albumTag,
+          preparedByRowId: prepared.preparedByRowId,
+        }
+      }
+      const jobId = await run('transfer', () =>
+        api.startTransfer(currentId, {
+          playlistName: input.playlistName,
+          localBundle,
+        }),
+      )
+      if (jobId) {
+        nav.openCollectionStage(currentId, 'transfer')
+      }
+    },
+    [currentId, nav, run],
+  )
+
   const exported = useCallback(
     (format: ExportFormat, targetId?: string) => {
       const targetCollId = targetId ?? currentId
@@ -303,6 +377,8 @@ export function useWorkspaceController() {
     vkExpected,
     setVKExpected,
     vkProgress,
+    prepareProgress,
+    repeatManualItems,
     notice,
     setNotice,
     busy,
@@ -320,6 +396,8 @@ export function useWorkspaceController() {
     continueSearch,
     confirmMetadata,
     linkFile,
+    batchLinkLocalFiles,
+    startPipelineTransfer,
     exported,
     renameCollection,
     deleteCollection,

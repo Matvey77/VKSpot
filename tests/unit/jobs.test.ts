@@ -694,4 +694,141 @@ describe('migration recovery', () => {
       store.close()
     }
   })
+
+  it('supports 100% local collection transfer, live diff, and snapshot-tracked range_length reconcileMixed', async () => {
+    const store = new Store(':memory:')
+    try {
+      const id = store.import(
+        parseImport('Artist A - First\nArtist B - Second', '.txt', 'AllLocal'),
+      )
+      const rows = store.get(id).rows
+      store.patchMany(id, [
+        {
+          id: rows[0].id,
+          patch: {
+            destination: 'local',
+            local: {
+              path: 'a.mp3',
+              sha256: '1',
+              artist: 'Artist A',
+              title: 'First',
+              duration: 150,
+              codec: 'MP3',
+              bitrate: 320000,
+              size: 100,
+            },
+          },
+        },
+        {
+          id: rows[1].id,
+          patch: {
+            destination: 'local',
+            local: {
+              path: 'b.mp3',
+              sha256: '2',
+              artist: 'Artist B',
+              title: 'Second',
+              duration: 180,
+              codec: 'MP3',
+              bitrate: 320000,
+              size: 100,
+            },
+          },
+        },
+      ])
+
+      const playlist: string[] = []
+      const reorderPayloads: Record<string, unknown>[] = []
+      let snap = 1
+      const fake = {
+        connected: () => true,
+        playlistItems: async () => [...playlist],
+        playlistSnapshotId: async () => `snap-${snap}`,
+        reorderPlaylistItems: async (
+          _id: string,
+          move: {
+            range_start: number
+            insert_before: number
+            range_length: number
+            snapshot_id?: string
+          },
+        ) => {
+          reorderPayloads.push(move)
+          const block = playlist.splice(move.range_start, move.range_length)
+          playlist.splice(move.insert_before, 0, ...block)
+          snap++
+          return `snap-${snap}`
+        },
+        request: async (path: string, method: string) => {
+          if (path === '/me/playlists' && method === 'POST') return { id: 'pl-local-only' }
+          return {}
+        },
+      } as unknown as Spotify
+
+      const jobs = new Jobs(store, fake, () => {})
+      const albumTag = `VKSpot-${id.slice(0, 8)}`
+      const jobId = jobs.transfer(id, {
+        playlistName: 'Only Local',
+        localBundle: {
+          folderPath: 'D:/Out/VKSpot',
+          albumTag,
+          preparedByRowId: {
+            [rows[0].id]: {
+              artist: 'Artist A',
+              title: 'First',
+              album: albumTag,
+              duration: 150,
+              filename: '000001.mp3',
+              transcoded: false,
+            },
+            [rows[1].id]: {
+              artist: 'Artist B',
+              title: 'Second',
+              album: albumTag,
+              duration: 180,
+              filename: '000002.mp3',
+              transcoded: false,
+            },
+          },
+        },
+      })
+
+      await vi.waitFor(() => expect(store.job(jobId).state).toBe('complete'))
+      expect(store.job(jobId)).toMatchObject({
+        playlistId: 'pl-local-only',
+        playlistName: 'Only Local',
+        localBundleFolder: 'D:/Out/VKSpot',
+        localAlbumTag: albumTag,
+        reconcilePhase: 'waiting-local',
+      })
+
+      const emptyDiff = await jobs.inspectPlaylistDiff(jobId)
+      expect(emptyDiff.readyToReorder).toBe(false)
+      expect(emptyDiff.missingItems).toHaveLength(2)
+
+      // User adds local files in reverse order in desktop Spotify.
+      playlist.push(
+        `spotify:local:Artist+B:${albumTag}:Second:180`,
+        `spotify:local:Artist+A:${albumTag}:First:150`,
+      )
+      const readyDiff = await jobs.inspectPlaylistDiff(jobId)
+      expect(readyDiff.readyToReorder).toBe(true)
+
+      await jobs.reconcileMixed(jobId)
+      expect(reorderPayloads).toEqual([
+        { range_start: 1, insert_before: 0, range_length: 1, snapshot_id: 'snap-1' },
+      ])
+      expect(playlist).toEqual([
+        `spotify:local:Artist+A:${albumTag}:First:150`,
+        `spotify:local:Artist+B:${albumTag}:Second:180`,
+      ])
+      expect(store.job(jobId)).toMatchObject({
+        reconcilePhase: 'verified',
+        reconcileCursor: 1,
+        reconcileTotal: 1,
+      })
+    } finally {
+      store.close()
+    }
+  })
 })

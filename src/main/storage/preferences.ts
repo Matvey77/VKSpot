@@ -61,6 +61,7 @@ export class Preferences {
       checkConnectionsOnStartup: true,
       searchProvider: 'browser',
       theme: 'light',
+      ffmpegPath: '',
       ...saved,
       matchingRules: { ...defaultMatchingRules, ...saved.matchingRules },
     }

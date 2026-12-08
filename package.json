@@ -1,6 +1,6 @@
 {
   "name": "vkspot",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Local VK Music archive and reviewed Spotify migration",
   "homepage": "https://github.com/Matvey77/VKSpot",
   "desktopName": "org.vkspot.desktop.desktop",
@@ -72,8 +72,7 @@
         "from": "resources/scripts",
         "to": "scripts",
         "filter": [
-          "**/*.js",
-          "**/*.ps1"
+          "**/*.js"
         ]
       },
       {

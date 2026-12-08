@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { startTransferOptionsSchema } from '../../../shared/model'
 import type { IpcHandler, IpcServices } from '../register'
 
 const uuid = z.string().uuid()
@@ -16,7 +17,9 @@ export function registerJobsIpc(handler: IpcHandler, services: IpcServices): voi
     ),
   )
 
-  handler('startTransfer', (id) => jobs.transfer(uuid.parse(id)))
+  handler('startTransfer', (id, options) =>
+    jobs.transfer(uuid.parse(id), startTransferOptionsSchema.parse(options)),
+  )
 
   handler('controlJob', (id, action) => {
     const jobId = uuid.parse(id)
@@ -38,6 +41,8 @@ export function registerJobsIpc(handler: IpcHandler, services: IpcServices): voi
     changed()
     return count
   })
+
+  handler('inspectPlaylistDiff', (id) => jobs.inspectPlaylistDiff(uuid.parse(id)))
 
   handler('reconcileMixed', async (id) => {
     await jobs.reconcileMixed(uuid.parse(id))

@@ -7,6 +7,9 @@ export type NextStepAction =
   | { kind: 'vk' }
   | { kind: 'search' }
   | { kind: 'library' }
+  | { kind: 'local-stage' }
+  | { kind: 'verify-stage' }
+  | { kind: 'transfer-stage' }
   | { kind: 'browser' }
   | { kind: 'resume'; jobId: string; useBrowser: boolean }
   | { kind: 'transfer' }
@@ -50,6 +53,8 @@ export function selectNextStep({
   }
 
   const pending = summary.groups.pending
+  const localPending = Math.max(summary.destinations['local-pending'], summary.localPending)
+  const unresolvedNonLocal = Math.max(0, summary.unresolved - localPending)
   const unresolved = summary.unresolved
   const job = jobs.find(
     (item) =>
@@ -85,29 +90,36 @@ export function selectNextStep({
     action = needsPage
       ? { kind: 'browser' }
       : { kind: 'resume', jobId: job.id, useBrowser: job.searchProvider !== 'browser' }
-  } else if (!pending && unresolved) {
+  } else if (!pending && unresolvedNonLocal > 0) {
     stage = 2
     title = 'Проверь найденные версии'
     description = 'Совпадения можно подтвердить группой. Спорные записи открой для сравнения.'
     actionLabel = 'Проверить результаты'
     action = { kind: 'library' }
+  } else if (!pending && unresolvedNonLocal === 0 && localPending > 0) {
+    stage = 2
+    title = 'Подбери локальные файлы'
+    description = `Разбор завершён. Осталось привязать файлы к ${formatCount(localPending)} записям (папкой или вручную).`
+    actionLabel = 'К локальным файлам'
+    action = { kind: 'local-stage' }
   } else if (!unresolved) {
     stage = 2
     if (transfer?.state === 'complete') {
-      title = transfer.localCount > 0 ? 'Каталожные треки перенесены' : 'Плейлист создан'
+      const needsLocalFinish = transfer.localCount > 0 && transfer.reconcilePhase !== 'verified'
+      title = needsLocalFinish ? 'Заверши перенос локальных файлов' : 'Плейлист создан и сверен'
       description = transfer.message
-      actionLabel = 'Открыть задание'
-      action = { kind: 'jobs' }
+      actionLabel = needsLocalFinish ? 'Продолжить перенос' : 'Открыть перенос'
+      action = { kind: 'transfer-stage' }
     } else if (transfer) {
       title = transfer.state === 'running' ? 'Перенос уже работает' : 'Продолжим перенос'
       description = transfer.message
-      actionLabel = 'Открыть задание'
-      action = { kind: 'jobs' }
+      actionLabel = 'Открыть перенос'
+      action = { kind: 'transfer-stage' }
     } else {
-      title = 'Коллекция готова к переносу'
-      description = 'Проверь состав перед созданием плейлиста.'
-      actionLabel = 'Проверить перенос'
-      action = { kind: 'transfer' }
+      title = 'Коллекция готова к проверке'
+      description = 'Проверь весь итоговый состав в точном порядке перед переносом в Spotify.'
+      actionLabel = 'Проверить коллекцию'
+      action = { kind: 'verify-stage' }
     }
   }
 

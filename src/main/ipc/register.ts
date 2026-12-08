@@ -4,6 +4,8 @@ import { Spotify } from '../integrations/spotify/api'
 import { SpotifyBrowser } from '../integrations/spotify/browser'
 import { SpotifyConnectionChecker } from '../integrations/spotify/connection'
 import { SpotifyPreviewService } from '../integrations/spotify/preview'
+import type { LocalPreviewService } from '../platform/local-preview'
+import type { PrepareLocalProgressEvent } from '../../shared/types'
 import { Store } from '../storage'
 import type { VKDiagnostics } from '../integrations/vk/diagnostics'
 import { VKAudioPlayer } from '../integrations/vk/audio'
@@ -23,11 +25,13 @@ export type IpcServices = {
   jobs: Jobs
   spotifyBrowser: SpotifyBrowser
   spotifyPreview: SpotifyPreviewService
+  localPreview: LocalPreviewService
   vkAudio: VKAudioPlayer
   vkSession: VKSessionManager
   vkDiagnostics: VKDiagnostics
   dataPath: string
   changed: () => void
+  onLocalPrepareProgress?: (progress: PrepareLocalProgressEvent | null) => void
   rendererFilePath?: string
   devRendererUrl?: string | null
 }

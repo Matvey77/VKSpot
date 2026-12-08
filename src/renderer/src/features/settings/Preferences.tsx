@@ -9,7 +9,8 @@ import {
   Undo2,
 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
-import type { Settings } from '../../../../shared/types'
+import type { FfmpegStatus, Settings } from '../../../../shared/types'
+import { api } from '../../state/api'
 
 const sections = [
   { id: 'search', label: 'Поиск', icon: Search },
@@ -75,7 +76,8 @@ function arePreferenceSettingsEqual(a: Settings, b: Settings): boolean {
     a.autoResumeSearch !== b.autoResumeSearch ||
     a.checkConnectionsOnStartup !== b.checkConnectionsOnStartup ||
     a.playlistName !== b.playlistName ||
-    a.theme !== b.theme
+    a.theme !== b.theme ||
+    (a.ffmpegPath ?? '') !== (b.ffmpegPath ?? '')
   ) {
     return false
   }
@@ -104,6 +106,8 @@ export function Preferences({
   const [delayInput, setDelayInput] = useState(() => formatDelaySeconds(settings.searchDelayMs))
   const [section, setSection] = useState<Section>('search')
   const [error, setError] = useState('')
+  const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null)
+  const [checkingFfmpeg, setCheckingFfmpeg] = useState(false)
   const autoResumeTitleId = useId()
   const autoResumeDescId = useId()
   const startupCheckTitleId = useId()
@@ -162,6 +166,7 @@ export function Preferences({
           matchingRules: draft.matchingRules,
           playlistName: draft.playlistName.trim(),
           theme: draft.theme,
+          ffmpegPath: (draft.ffmpegPath ?? '').trim(),
         }
         if (!nextSettings.playlistName) {
           setSection('transfer')
@@ -352,9 +357,56 @@ export function Preferences({
                   onChange={(event) => edit({ playlistName: event.target.value })}
                 />
               </label>
+              <div className="preferences-setting-row">
+                <div>
+                  <h3>Системный ffmpeg (опционально)</h3>
+                  <p>
+                    Нужен только для конвертации копий FLAC, OGG, OPUS, WAV или ALAC в MP3 320
+                    кбит/с при переносе локальных файлов в Spotify. Исходные файлы не изменяются.
+                  </p>
+                </div>
+              </div>
+              <label className="field preferences-wide-field">
+                Путь к ffmpeg (оставь пустым для автопоиска в PATH)
+                <input
+                  maxLength={4096}
+                  placeholder="ffmpeg"
+                  value={draft.ffmpegPath ?? ''}
+                  onChange={(event) => {
+                    setFfmpegStatus(null)
+                    edit({ ffmpegPath: event.target.value })
+                  }}
+                />
+              </label>
+              <div className="button-row">
+                <button
+                  type="button"
+                  disabled={checkingFfmpeg}
+                  onClick={() => {
+                    setCheckingFfmpeg(true)
+                    void api
+                      .detectFfmpeg((draft.ffmpegPath ?? '').trim())
+                      .then((res) => {
+                        if (res.ok) setFfmpegStatus(res.value)
+                      })
+                      .finally(() => setCheckingFfmpeg(false))
+                  }}
+                >
+                  {checkingFfmpeg ? 'Проверяем ffmpeg…' : 'Проверить ffmpeg'}
+                </button>
+              </div>
+              {ffmpegStatus && (
+                <p className="preferences-note" role="status">
+                  {ffmpegStatus.available
+                    ? ffmpegStatus.hasMp3Encoder
+                      ? `Найден ffmpeg (${ffmpegStatus.version}) с кодеком libmp3lame.`
+                      : `Найден ffmpeg (${ffmpegStatus.version}), но отсутствует кодек libmp3lame.`
+                    : ffmpegStatus.error || 'ffmpeg не найден.'}
+                </p>
+              )}
               <p className="preferences-note">
-                В перенос попадут только включённые записи с выбранным назначением. Локальные файлы
-                готовятся отдельно; их пути и порядок сохраняются в плане.
+                В перенос попадут только включённые записи с выбранным назначением. Подготовка
+                локальных копий и проверка состава проходят на шагах 2–4 внутри коллекции.
               </p>
             </>
           )}
