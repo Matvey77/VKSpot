@@ -17,7 +17,8 @@ VKSpot — Electron 44 / Node.js 24, React 19 и локальная SQLite (`nod
   - `ipc/` — `router.ts` (проверка отправителя и Zod-обёртка), `register.ts` и доменные модули в `ipc/modules/` (`collections.ipc.ts`, `jobs.ipc.ts`, `platform.ipc.ts`, `spotify.ipc.ts`, `vk.ipc.ts`);
   - `storage/` — SQLite (`database.ts` с WAL и триггером неизменяемости `source`), `collection-repository.ts`, `collection-changes.ts`, `job-repository.ts`, `preferences.ts`;
   - `jobs/` — `runner.ts` (фоновый поиск, перенос и сверка смешанного порядка);
-  - `integrations/spotify/` — `api.ts` (Web API и квоты), `oauth-pkce.ts` (OAuth 2.0 PKCE и `safeStorage`), `browser.ts` (встроенный веб-плеер) и `browser-dom.ts` (чтение выдачи в изолированном мире);
+  - `startup-checks.ts` — политика и запуск фоновых проверок подключений при старте;
+  - `integrations/spotify/` — `api.ts` (Web API и квоты), `connection.ts` (проверка доступности сайта и профиля API), `oauth-pkce.ts` (OAuth 2.0 PKCE и `safeStorage`), `browser.ts` (встроенный веб-плеер) и `browser-dom.ts` (чтение выдачи в изолированном мире);
   - `integrations/vk/` — `session.ts`, `status.ts`, `audio.ts`, `audio-page.ts` и `vk-session-policy.ts` (идемпотентные запреты разрешений и загрузок для сессии VK);
   - `platform/` — диалоги/файлы (`files.ts`) и прокси/сеть (`network.ts`).
 - `src/preload/index.ts` предоставляет типизированный Bridge интерфейсу VKSpot. В окнах VK отдельный `vk-page.ts` выполняет команды плеера и проверки подключения в изолированном контексте. Каждая команда получает собственный порт для ответа.

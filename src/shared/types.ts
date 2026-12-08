@@ -98,6 +98,7 @@ export type Settings = {
   playlistName: string
   searchDelayMs: number
   autoResumeSearch: boolean
+  checkConnectionsOnStartup: boolean
   searchProvider: 'browser' | 'api'
   theme: 'light' | 'dark'
 }
@@ -146,17 +147,44 @@ export type SpotifyBrowserState = {
   }
 }
 
+export type ConnectionCheckOrigin =
+  'startup' | 'manual' | 'window' | 'playback' | 'browser' | 'auth'
+
+export type SpotifyWebStatus = {
+  state: 'unknown' | 'checking' | 'reachable' | 'error'
+  message?: string
+  checkedAt?: string
+  reason?: 'network' | 'geo' | 'rate-limit' | 'error'
+  latencyMs?: number
+  origin?: ConnectionCheckOrigin
+}
+
+export type SpotifyApiCheckState = 'disconnected' | 'checking' | 'connected' | 'expired' | 'error'
+
+export type SpotifyConnectionStatus = {
+  connected: boolean
+  name: string
+  hasSession?: boolean
+  state?: SpotifyApiCheckState
+  message?: string
+  checkedAt?: string
+  origin?: ConnectionCheckOrigin
+  web?: SpotifyWebStatus
+}
+
 export type VKStatus = {
   state: 'unknown' | 'checking' | 'connected' | 'sign-in' | 'error'
   message?: string
   checkedAt?: string
+  sessionExpired?: boolean
+  origin?: ConnectionCheckOrigin
 }
 
 export type AppState = {
   collections: Collection[]
   jobs: Job[]
   settings: Settings
-  spotify: { connected: boolean; name: string }
+  spotify: SpotifyConnectionStatus
   vk?: VKStatus
   spotifyBrowser?: SpotifyBrowserState
   dataPath: string

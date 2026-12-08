@@ -197,6 +197,7 @@ export const settingsSchema = z.object({
   playlistName: z.string().trim().min(1).max(200),
   searchDelayMs: z.number().int().min(1000).max(60000),
   autoResumeSearch: z.boolean().default(true),
+  checkConnectionsOnStartup: z.boolean().default(true),
   searchProvider: z.enum(['browser', 'api']).default('browser'),
   theme: z.enum(['light', 'dark']),
 }) satisfies z.ZodType<Settings>

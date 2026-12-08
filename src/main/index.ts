@@ -11,7 +11,9 @@ import { humanizeNetworkError } from '../shared/ru'
 import type { SpotifyEmbedErrorEvent } from '../shared/types'
 import { Spotify } from './integrations/spotify/api'
 import { SpotifyBrowser } from './integrations/spotify/browser'
+import { SpotifyConnectionChecker } from './integrations/spotify/connection'
 import { SpotifyPreviewService } from './integrations/spotify/preview'
+import { runStartupConnectionChecks } from './startup-checks'
 import { Store } from './storage'
 import { VKDiagnostics } from './integrations/vk/diagnostics'
 import { VKAudioPlayer } from './integrations/vk/audio'
@@ -24,6 +26,7 @@ const backgroundTest =
   process.env.VKSPOT_BACKGROUND_TEST === '1' && Boolean(process.env.VKSPOT_DATA_DIR)
 let store: Store
 let spotify: Spotify
+let spotifyConnection: SpotifyConnectionChecker
 let jobs: Jobs
 let spotifyBrowser: SpotifyBrowser
 let spotifyPreview: SpotifyPreviewService
@@ -32,18 +35,6 @@ let vkSession: VKSessionManager
 
 const changed = () => {
   if (main && !main.isDestroyed()) main.webContents.send('vkspot:change')
-}
-
-async function verifySpotifyProfile(): Promise<void> {
-  try {
-    store.setValue('spotifyName', await spotify.profile())
-  } catch (error) {
-    store.setValue('spotifyName', '')
-    throw error
-  } finally {
-    jobs?.wake()
-    changed()
-  }
 }
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
@@ -84,7 +75,20 @@ app
     spotify = new Spotify(join(dataPath, 'spotify.enc'), (url, init) =>
       session.fromPartition('vkspot-spotify-api').fetch(url, init),
     )
-    spotifyBrowser = new SpotifyBrowser(() => main, changed)
+    spotifyConnection = new SpotifyConnectionChecker({
+      spotify,
+      fetchWeb: (url, init) =>
+        session.fromPartition('persist:vkspot-spotify-browser').fetch(url, init),
+      getProfileName: () => store.value('spotifyName', ''),
+      setProfileName: (name) => store.setValue('spotifyName', name),
+      onChange: changed,
+      onAfterApiCheck: () => jobs?.wake(),
+    })
+    spotifyBrowser = new SpotifyBrowser(
+      () => main,
+      changed,
+      () => spotifyConnection.reportWebReachable(),
+    )
     spotifyPreview = new SpotifyPreviewService((url, init) =>
       session.fromPartition('vkspot-spotify-api').fetch(url, init),
     )
@@ -110,6 +114,8 @@ app
       },
       resolveResource,
       diagnostics: vkDiagnostics,
+      wasPreviouslyConnected: () => store.value('vkPreviouslyConnected', false),
+      onConnectedChange: (connected) => store.setValue('vkPreviouslyConnected', connected),
     })
 
     main = new BrowserWindow({
@@ -255,6 +261,7 @@ app
       main,
       store,
       spotify,
+      spotifyConnection,
       jobs,
       spotifyBrowser,
       spotifyPreview,
@@ -263,18 +270,31 @@ app
       vkDiagnostics,
       dataPath,
       changed,
-      verifySpotifyProfile,
       rendererFilePath,
       devRendererUrl,
+    })
+
+    main.webContents.once('did-finish-load', () => {
+      void runStartupConnectionChecks(
+        {
+          enabled: store.settings().checkConnectionsOnStartup,
+          backgroundTest,
+          forceInTest: process.env.VKSPOT_STARTUP_CHECKS === '1',
+        },
+        {
+          checkVK: () => vkSession.checkConnection({ origin: 'startup', recordDiagnostics: false }),
+          checkSpotify: () => spotifyConnection.checkConnection({ origin: 'startup' }),
+        },
+      )
     })
 
     if (devRendererUrl) void main.loadURL(devRendererUrl)
     else void main.loadFile(rendererFilePath)
 
-    if (spotify.hasSession()) void verifySpotifyProfile().catch(() => {})
-
     app.on('before-quit', () => {
       jobs.shutdown()
+      spotifyConnection.dispose()
+      vkSession.dispose()
       spotifyBrowser.close()
       vkAudio.close()
       store.close()

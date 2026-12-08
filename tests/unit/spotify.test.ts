@@ -167,6 +167,11 @@ describe('Spotify connection evidence', () => {
     }
     expect(settingsSchema.parse(settings).spotifyProxy).toBe('')
     expect(settingsSchema.parse(settings).vkProxy).toBe('')
+    expect(settingsSchema.parse(settings).checkConnectionsOnStartup).toBe(true)
+    expect(
+      settingsSchema.parse({ ...settings, checkConnectionsOnStartup: false })
+        .checkConnectionsOnStartup,
+    ).toBe(false)
     for (const field of ['spotifyProxy', 'vkProxy']) {
       for (const value of ['', 'http://127.0.0.1:2080', 'socks5://[::1]:2080'])
         expect(settingsSchema.safeParse({ ...settings, [field]: value }).success).toBe(true)
@@ -363,5 +368,37 @@ describe('Spotify connection evidence', () => {
       'https://api.spotify.com/v1/playlists/pl/items?limit=100&offset=100',
       'https://api.spotify.com/v1/playlists/pl/items?limit=100&offset=101',
     ])
+  })
+
+  it('distinguishes network failures from expired sessions during token refresh and profile checks', async () => {
+    const offlineSession = savedSession()
+    const revokedSession = savedSession()
+    const unauthorizedSession = savedSession()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60 * 1000)
+
+    const offlineSpotify = new Spotify(offlineSession, async () => {
+      throw new Error('net::ERR_PROXY_CONNECTION_FAILED')
+    })
+    const offlineError = await offlineSpotify.profile().catch((err: unknown) => err)
+    expect(offlineError).toBeInstanceOf(SpotifyError)
+    expect((offlineError as SpotifyError).authExpired).toBe(false)
+    expect((offlineError as SpotifyError).message).toContain('прокси')
+
+    const revokedSpotify = new Spotify(revokedSession, async () =>
+      Response.json({ error: 'invalid_grant' }, { status: 400 }),
+    )
+    const revokedError = await revokedSpotify.profile().catch((err: unknown) => err)
+    expect(revokedError).toBeInstanceOf(SpotifyError)
+    expect((revokedError as SpotifyError).authExpired).toBe(true)
+
+    const unauthorizedSpotify = new Spotify(unauthorizedSession, async (url) => {
+      if (url.includes('/api/token')) {
+        return Response.json({ access_token: 'fresh', expires_in: 3600 })
+      }
+      return Response.json({ error: { message: 'Invalid access token' } }, { status: 401 })
+    })
+    const unauthorizedError = await unauthorizedSpotify.profile().catch((err: unknown) => err)
+    expect(unauthorizedError).toBeInstanceOf(SpotifyError)
+    expect((unauthorizedError as SpotifyError).authExpired).toBe(true)
   })
 })

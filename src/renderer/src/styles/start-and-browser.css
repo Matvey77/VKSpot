@@ -30,6 +30,14 @@
 }
 .context-help span {
   flex: 1;
+  min-width: 0;
+}
+.context-help svg {
+  flex: none;
+}
+.context-help.error {
+  background: var(--error-bg);
+  color: var(--error-ink);
 }
 .spotify-panel {
   position: fixed;

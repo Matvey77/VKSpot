@@ -40,6 +40,7 @@ const bridge: Bridge = {
   saveSettings: (s) => invoke('saveSettings', s),
   connectSpotify: () => invoke('connectSpotify'),
   disconnectSpotify: () => invoke('disconnectSpotify'),
+  checkSpotifyConnection: () => invoke('checkSpotifyConnection'),
   showSpotifyBrowser: (bounds, owner) => invoke('showSpotifyBrowser', bounds, owner),
   reloadSpotifyBrowser: (owner) => invoke('reloadSpotifyBrowser', owner),
   continueSearchInBrowser: (id) => invoke('continueSearchInBrowser', id),

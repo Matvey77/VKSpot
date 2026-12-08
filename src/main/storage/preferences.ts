@@ -58,6 +58,7 @@ export class Preferences {
       playlistName: 'Вся музыка из VK',
       searchDelayMs: 5000,
       autoResumeSearch: true,
+      checkConnectionsOnStartup: true,
       searchProvider: 'browser',
       theme: 'light',
       ...saved,

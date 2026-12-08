@@ -2,30 +2,22 @@ import { z } from 'zod'
 import type { IpcHandler, IpcServices } from '../register'
 
 export function registerSpotifyIpc(handler: IpcHandler, services: IpcServices): void {
-  const {
-    main,
-    store,
-    spotify,
-    jobs,
-    spotifyBrowser,
-    spotifyPreview,
-    vkAudio,
-    changed,
-    verifySpotifyProfile,
-  } = services
+  const { main, store, spotify, spotifyConnection, jobs, spotifyBrowser, spotifyPreview, vkAudio } =
+    services
 
   handler('connectSpotify', async () => {
     await spotify.authorize(store.settings().clientId)
-    await verifySpotifyProfile()
+    await spotifyConnection.verifyApiProfile({ origin: 'auth' })
   })
 
   handler('disconnectSpotify', () => {
     jobs.pauseActive()
     spotify.disconnect()
+    spotifyConnection.onDisconnect()
     jobs.wake()
-    store.setValue('spotifyName', '')
-    changed()
   })
+
+  handler('checkSpotifyConnection', () => spotifyConnection.checkConnection({ origin: 'manual' }))
 
   handler('showSpotifyBrowser', async (bounds, owner) => {
     const parsed = z

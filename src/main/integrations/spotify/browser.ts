@@ -71,6 +71,7 @@ export class SpotifyBrowser {
   constructor(
     private host: () => BrowserWindow,
     private changed: () => void,
+    private onReachable?: () => void,
   ) {}
   snapshot(): SpotifyBrowserState {
     return this.status
@@ -186,6 +187,7 @@ export class SpotifyBrowser {
       const url = view.webContents.getURL()
       if (url && !url.startsWith('chrome-error:') && !url.startsWith('about:blank')) {
         this.loadFailed = false
+        this.onReachable?.()
         if (this.visible && this.status.page?.state === 'loading') {
           this.update(this.status.state, this.status.message, this.status.reason, {
             state: 'ready',
@@ -262,6 +264,7 @@ export class SpotifyBrowser {
       ])
         .then(() => {
           this.loadFailed = false
+          this.onReachable?.()
           this.update(this.status.state, this.status.message, this.status.reason, {
             state: 'ready',
             message: '',
@@ -313,6 +316,7 @@ export class SpotifyBrowser {
         }),
       ])
       this.loadFailed = false
+      this.onReachable?.()
       this.update(this.status.state, this.status.message, this.status.reason, {
         state: 'ready',
         message: '',
@@ -442,6 +446,7 @@ export class SpotifyBrowser {
             stableAt = Date.now()
           }
           if (Date.now() - stableAt >= 1200) {
+            this.onReachable?.()
             this.update('idle', '', undefined)
             return spotifyTrackSchema.array().max(10).parse(result.tracks)
           }

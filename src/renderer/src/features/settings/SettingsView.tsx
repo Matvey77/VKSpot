@@ -13,7 +13,7 @@ export function SettingsView({ settings, dataPath, busy, onSaveSettings }: Setti
     <div className="content-page settings-page">
       <h1>Настройки</h1>
       <p className="page-description">
-        Поиск, сопоставление и оформление. Изменения применяются после сохранения.
+        Поиск, сопоставление, запуск и оформление. Изменения применяются после сохранения.
       </p>
       <Preferences settings={settings} dataPath={dataPath} busy={!!busy} save={onSaveSettings} />
     </div>

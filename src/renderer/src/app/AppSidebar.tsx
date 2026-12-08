@@ -120,8 +120,14 @@ export const AppSidebar = memo(function AppSidebar({
       <SidebarStatus
         data={data}
         onSpotify={() => {
+          const spotifyIssue =
+            data?.spotify.web?.state === 'error' ||
+            data?.spotify.state === 'expired' ||
+            (Boolean(data?.spotify.hasSession) && data?.spotify.state === 'error')
           if (data?.spotifyBrowser?.state === 'attention') {
             onOpenSpotifyPanel(findPausedBrowserJobId(data.jobs))
+          } else if (spotifyIssue) {
+            onSetView('connections')
           } else if (data?.settings.searchProvider === 'browser' && !data.spotify.connected) {
             onOpenSpotifyPanel()
           } else {

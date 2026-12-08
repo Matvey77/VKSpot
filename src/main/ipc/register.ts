@@ -2,6 +2,7 @@ import type { BrowserWindow } from 'electron'
 import { Jobs } from '../jobs/runner'
 import { Spotify } from '../integrations/spotify/api'
 import { SpotifyBrowser } from '../integrations/spotify/browser'
+import { SpotifyConnectionChecker } from '../integrations/spotify/connection'
 import { SpotifyPreviewService } from '../integrations/spotify/preview'
 import { Store } from '../storage'
 import type { VKDiagnostics } from '../integrations/vk/diagnostics'
@@ -18,6 +19,7 @@ export type IpcServices = {
   main: BrowserWindow
   store: Store
   spotify: Spotify
+  spotifyConnection: SpotifyConnectionChecker
   jobs: Jobs
   spotifyBrowser: SpotifyBrowser
   spotifyPreview: SpotifyPreviewService
@@ -26,7 +28,6 @@ export type IpcServices = {
   vkDiagnostics: VKDiagnostics
   dataPath: string
   changed: () => void
-  verifySpotifyProfile: () => Promise<void>
   rendererFilePath?: string
   devRendererUrl?: string | null
 }

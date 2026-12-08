@@ -8,7 +8,7 @@ export type TestAppContext = {
   readonly directory: string
   readonly app: ElectronApplication
   close: () => Promise<void>
-  relaunch: () => Promise<ElectronApplication>
+  relaunch: (extraEnv?: Record<string, string>) => Promise<ElectronApplication>
 }
 
 export function createTestProfile(prefix: string): Promise<string> {
@@ -26,7 +26,10 @@ export async function cleanupTestProfile(
   await rm(target, { recursive: true, force: true })
 }
 
-export async function launchTestApp(directory: string): Promise<ElectronApplication> {
+export async function launchTestApp(
+  directory: string,
+  extraEnv?: Record<string, string>,
+): Promise<ElectronApplication> {
   const executablePath = process.env.VKSPOT_TEST_EXECUTABLE
   const env: Record<string, string> = {
     ...Object.fromEntries(
@@ -36,6 +39,7 @@ export async function launchTestApp(directory: string): Promise<ElectronApplicat
     ),
     VKSPOT_DATA_DIR: directory,
     VKSPOT_BACKGROUND_TEST: '1',
+    ...(extraEnv ?? {}),
   }
   delete env.ELECTRON_RUN_AS_NODE
   return electron.launch({
@@ -49,9 +53,10 @@ export async function launchTestApp(directory: string): Promise<ElectronApplicat
 export async function withTestApp<T>(
   prefix: string,
   callback: (context: TestAppContext) => Promise<T>,
+  options?: { env?: Record<string, string> },
 ): Promise<T> {
   const directory = await createTestProfile(prefix)
-  let current: ElectronApplication | null = await launchTestApp(directory)
+  let current: ElectronApplication | null = await launchTestApp(directory, options?.env)
   const context: TestAppContext = {
     directory,
     get app() {
@@ -64,13 +69,13 @@ export async function withTestApp<T>(
       current = null
       await target.close()
     },
-    async relaunch() {
+    async relaunch(extraEnv?: Record<string, string>) {
       if (current) {
         const previous = current
         current = null
         await previous.close()
       }
-      current = await launchTestApp(directory)
+      current = await launchTestApp(directory, extraEnv ?? options?.env)
       return current
     },
   }

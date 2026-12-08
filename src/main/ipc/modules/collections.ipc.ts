@@ -31,7 +31,8 @@ const previewSchema = z.object({
 })
 
 export function registerCollectionsIpc(handler: IpcHandler, services: IpcServices): void {
-  const { main, store, spotify, jobs, spotifyBrowser, vkSession, dataPath, changed } = services
+  const { main, store, spotifyConnection, jobs, spotifyBrowser, vkSession, dataPath, changed } =
+    services
 
   handler('syncState', (cursor): StateSync => ({
     ...store.collectionSync(
@@ -43,7 +44,7 @@ export function registerCollectionsIpc(handler: IpcHandler, services: IpcService
     overview: {
       jobs: store.jobSummaries(),
       settings: store.settings(),
-      spotify: { connected: spotify.connected(), name: store.value('spotifyName', '') },
+      spotify: spotifyConnection.snapshot(),
       vk: vkSession.getStatus(),
       spotifyBrowser: spotifyBrowser.snapshot(),
       dataPath,
@@ -54,7 +55,7 @@ export function registerCollectionsIpc(handler: IpcHandler, services: IpcService
     collections: store.all(),
     jobs: store.jobs(),
     settings: store.settings(),
-    spotify: { connected: spotify.connected(), name: store.value('spotifyName', '') },
+    spotify: spotifyConnection.snapshot(),
     vk: vkSession.getStatus(),
     spotifyBrowser: spotifyBrowser.snapshot(),
     dataPath,

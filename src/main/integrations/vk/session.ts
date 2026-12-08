@@ -43,6 +43,8 @@ interface VKSessionOptions {
   onProgress: (progress: unknown) => void
   resolveResource: (path: string) => string
   diagnostics?: VKDiagnostics
+  wasPreviouslyConnected?: () => boolean
+  onConnectedChange?: (connected: boolean) => void
 }
 
 export class VKSessionManager {
@@ -56,7 +58,11 @@ export class VKSessionManager {
   private vkLastChecked: VKStatus = { state: 'unknown' }
   private vkCheckRevision = 0
   private vkNavigationURL: string | null = null
-  private manualCheck?: { controller: AbortController; result: Promise<VKStatus> }
+  private manualCheck?: {
+    controller: AbortController
+    origin: 'startup' | 'manual'
+    result: Promise<VKStatus>
+  }
 
   constructor(private readonly options: VKSessionOptions) {}
 
@@ -74,36 +80,74 @@ export class VKSessionManager {
   }
 
   reportPlaybackStatus(state: 'connected' | 'sign-in' | 'error', libraryURL?: string): void {
+    this.manualCheck?.controller.abort()
     if (state === 'connected') {
       this.personalAudioURL = vkLibraryURL(libraryURL) ?? this.personalAudioURL
       if (this.vkStatus.state === 'connected') return
-      this.finishVKCheck({ state, message: 'Личная медиатека VK открылась.' })
+      this.finishVKCheck({ state, message: 'Личная медиатека VK открылась.', origin: 'playback' })
     } else if (state === 'sign-in') {
       this.personalAudioURL = null
-      this.finishVKCheck({ state, message: 'VK просит войти в аккаунт.' })
+      const expired = Boolean(this.options.wasPreviouslyConnected?.())
+      this.finishVKCheck({
+        state,
+        ...(expired ? { sessionExpired: true } : {}),
+        message: expired
+          ? 'Сессия VK истекла. Нажми «Открыть VK», чтобы войти снова.'
+          : 'VK просит войти в аккаунт.',
+        origin: 'playback',
+      })
     } else {
-      this.finishVKCheck({ state, message: 'Плеер не смог открыть VK. Проверь подключение.' })
+      this.finishVKCheck({
+        state,
+        message: 'Плеер не смог открыть VK. Проверь подключение.',
+        origin: 'playback',
+      })
     }
   }
 
-  checkConnection(): Promise<VKStatus> {
-    if (this.manualCheck && !this.manualCheck.controller.signal.aborted)
+  checkConnection(options?: {
+    origin?: 'startup' | 'manual'
+    recordDiagnostics?: boolean
+  }): Promise<VKStatus> {
+    const origin = options?.origin ?? 'manual'
+    const recordDiagnostics = options?.recordDiagnostics ?? true
+    if (this.manualCheck && !this.manualCheck.controller.signal.aborted) {
+      if (origin === 'manual') this.manualCheck.origin = 'manual'
       return this.manualCheck.result
+    }
     const controller = new AbortController()
-    const result = this.runConnectionCheck(controller.signal).finally(() => {
-      if (this.manualCheck?.controller === controller) this.manualCheck = undefined
+    const entry = {
+      controller,
+      origin,
+      result: null as unknown as Promise<VKStatus>,
+    }
+    entry.result = this.runConnectionCheck(
+      controller.signal,
+      () => entry.origin,
+      recordDiagnostics,
+    ).finally(() => {
+      if (this.manualCheck === entry) this.manualCheck = undefined
     })
-    this.manualCheck = { controller, result }
-    return result
+    this.manualCheck = entry
+    return entry.result
   }
 
-  private async runConnectionCheck(cancel: AbortSignal): Promise<VKStatus> {
-    const id = this.options.diagnostics?.begin('check')
+  public dispose(): void {
+    this.manualCheck?.controller.abort()
+  }
+
+  private async runConnectionCheck(
+    cancel: AbortSignal,
+    getOrigin: () => 'startup' | 'manual',
+    recordDiagnostics: boolean,
+  ): Promise<VKStatus> {
+    const id = recordDiagnostics ? this.options.diagnostics?.begin('check') : undefined
+    const revision = ++this.vkCheckRevision
     this.beginVKCheck()
     let checkWindow: BrowserWindow | undefined
     let network: 'online' | 'offline' | 'unknown' = 'unknown'
     let reason: VKDiagnosticReason = 'unknown'
-    let result: Pick<VKStatus, 'state' | 'message'> = {
+    let result: Pick<VKStatus, 'state' | 'message' | 'sessionExpired'> = {
       state: 'unknown',
       message: 'VK ответил. Личная медиатека ещё не подтвердилась.',
     }
@@ -138,7 +182,14 @@ export class VKSessionManager {
         if (probe.signIn) {
           this.personalAudioURL = null
           reason = 'sign-in'
-          result = { state: 'sign-in', message: 'VK просит войти. Нажми «Открыть VK».' }
+          const expired = Boolean(this.options.wasPreviouslyConnected?.())
+          result = {
+            state: 'sign-in',
+            ...(expired ? { sessionExpired: true } : {}),
+            message: expired
+              ? 'Сессия VK истекла. Нажми «Открыть VK», чтобы войти снова.'
+              : 'VK просит войти. Нажми «Открыть VK».',
+          }
           break
         }
         if (probe.pageError) {
@@ -189,7 +240,9 @@ export class VKSessionManager {
       if (id)
         this.options.diagnostics?.record(id, 'check-result', { actor: 'vkspot', reason, network })
     }
-    if (!cancel.aborted) this.finishVKCheck(result)
+    if (!cancel.aborted && revision === this.vkCheckRevision) {
+      this.finishVKCheck({ ...result, origin: getOrigin() })
+    }
     return this.getStatus()
   }
 
@@ -203,9 +256,18 @@ export class VKSessionManager {
     this.options.onChange()
   }
 
-  private finishVKCheck(result: Pick<VKStatus, 'state' | 'message'>): void {
+  private finishVKCheck(
+    result: Pick<VKStatus, 'state' | 'message' | 'sessionExpired' | 'origin'>,
+  ): void {
     ++this.vkCheckRevision
-    const completed: VKStatus = { ...result, checkedAt: new Date().toISOString() }
+    if (result.state === 'connected') this.options.onConnectedChange?.(true)
+    const completed: VKStatus = {
+      state: result.state,
+      ...(result.message !== undefined ? { message: result.message } : {}),
+      ...(result.sessionExpired ? { sessionExpired: true } : {}),
+      ...(result.origin ? { origin: result.origin } : {}),
+      checkedAt: new Date().toISOString(),
+    }
     this.vkStatus = completed
     this.vkLastChecked = completed
     this.options.onChange()
@@ -257,14 +319,30 @@ export class VKSessionManager {
         )
           this.personalAudioURL = `${url.origin}${url.pathname}?section=all`
       }
-      this.finishVKCheck(classifyVKPage(signals))
+      const classified = classifyVKPage(signals)
+      const expired =
+        classified.state === 'sign-in' && Boolean(this.options.wasPreviouslyConnected?.())
+      this.finishVKCheck({
+        ...classified,
+        ...(expired
+          ? {
+              sessionExpired: true,
+              message: 'Сессия VK истекла. Войди в аккаунт в окне VK.',
+            }
+          : {}),
+        origin: 'window',
+      })
     } catch {
       if (
         revision === this.vkCheckRevision &&
         !contents.isDestroyed() &&
         contents === this.vkView?.webContents
       ) {
-        this.finishVKCheck({ state: 'error', message: 'Не удалось проверить страницу VK.' })
+        this.finishVKCheck({
+          state: 'error',
+          message: 'Не удалось проверить страницу VK.',
+          origin: 'window',
+        })
       }
     }
   }
@@ -274,7 +352,11 @@ export class VKSessionManager {
     if (failedURL && failedURL !== this.vkNavigationURL) return
     this.vkNavigationURL = null
     ++this.vkCheckRevision
-    this.finishVKCheck({ state: 'error', message: 'Не удалось загрузить страницу VK.' })
+    this.finishVKCheck({
+      state: 'error',
+      message: 'Не удалось загрузить страницу VK.',
+      origin: 'window',
+    })
   }
 
   private restoreVKStatusOnClose(): void {
@@ -285,6 +367,7 @@ export class VKSessionManager {
   }
 
   public openVK(): void {
+    this.manualCheck?.controller.abort()
     this.options.diagnostics?.begin('open')
     if (this.vkWindow && !this.vkWindow.isDestroyed()) {
       this.vkWindow.focus()
@@ -547,7 +630,11 @@ export class VKSessionManager {
       }
       const exportResult = payload.result ?? data
       const preview = vkImportPreview(exportResult, parsedOptions)
-      this.finishVKCheck({ state: 'connected', message: 'Успешно прочитана медиатека VK.' })
+      this.finishVKCheck({
+        state: 'connected',
+        message: 'Успешно прочитана медиатека VK.',
+        origin: 'window',
+      })
       return preview
     } catch (error) {
       if (contents.isDestroyed()) {
@@ -593,6 +680,7 @@ export class VKSessionManager {
       throw new Error('Останови сбор списка VK перед выходом из аккаунта.')
     }
     this.manualCheck?.controller.abort()
+    this.options.onConnectedChange?.(false)
     const vkSession =
       this.vkView && !this.vkView.webContents.isDestroyed()
         ? this.vkView.webContents.session

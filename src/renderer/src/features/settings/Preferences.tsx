@@ -3,6 +3,7 @@ import {
   HardDrive,
   ListMusic,
   Palette,
+  Power,
   Search,
   SlidersHorizontal,
   Undo2,
@@ -15,6 +16,7 @@ const sections = [
   { id: 'matching', label: 'Сопоставление', icon: SlidersHorizontal },
   { id: 'transfer', label: 'Перенос', icon: ListMusic },
   { id: 'appearance', label: 'Оформление', icon: Palette },
+  { id: 'startup', label: 'Запуск', icon: Power },
   { id: 'storage', label: 'Хранилище', icon: HardDrive },
 ] as const
 type Section = (typeof sections)[number]['id']
@@ -71,6 +73,7 @@ function arePreferenceSettingsEqual(a: Settings, b: Settings): boolean {
     a.searchProvider !== b.searchProvider ||
     a.searchDelayMs !== b.searchDelayMs ||
     a.autoResumeSearch !== b.autoResumeSearch ||
+    a.checkConnectionsOnStartup !== b.checkConnectionsOnStartup ||
     a.playlistName !== b.playlistName ||
     a.theme !== b.theme
   ) {
@@ -103,6 +106,8 @@ export function Preferences({
   const [error, setError] = useState('')
   const autoResumeTitleId = useId()
   const autoResumeDescId = useId()
+  const startupCheckTitleId = useId()
+  const startupCheckDescId = useId()
 
   const appliedSettingsRef = useRef(settings)
   const draftSnapshotRef = useRef({ draft, delayInput })
@@ -153,6 +158,7 @@ export function Preferences({
           searchProvider: draft.searchProvider,
           searchDelayMs,
           autoResumeSearch: draft.autoResumeSearch,
+          checkConnectionsOnStartup: draft.checkConnectionsOnStartup,
           matchingRules: draft.matchingRules,
           playlistName: draft.playlistName.trim(),
           theme: draft.theme,
@@ -369,6 +375,38 @@ export function Preferences({
                   <option value="dark">Тёмная</option>
                 </select>
               </label>
+            </>
+          )}
+          {section === 'startup' && (
+            <>
+              <h2>Проверка при запуске</h2>
+              <p className="preferences-intro">
+                Фоновая проверка обновляет индикаторы подключений сразу после открытия приложения и
+                предупреждает о проблемах сети, прокси или сессии.
+              </p>
+              <label className="preferences-check-row">
+                <input
+                  type="checkbox"
+                  checked={draft.checkConnectionsOnStartup}
+                  aria-labelledby={startupCheckTitleId}
+                  aria-describedby={startupCheckDescId}
+                  onChange={(event) => edit({ checkConnectionsOnStartup: event.target.checked })}
+                />
+                <span>
+                  <strong id={startupCheckTitleId}>
+                    Проверять подключения VK и Spotify при запуске
+                  </strong>
+                  <small id={startupCheckDescId}>
+                    Проверяет доступность сайта Spotify, сохранённую сессию Spotify API и вход в VK
+                    без блокировки интерфейса. Ручная проверка всегда доступна в разделе
+                    «Подключения».
+                  </small>
+                </span>
+              </label>
+              <p className="preferences-note">
+                Отключи этот параметр, если предпочитаешь работать с локальными коллекциями без
+                сетевых запросов при старте.
+              </p>
             </>
           )}
           {section === 'storage' && (

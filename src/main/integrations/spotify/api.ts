@@ -1,4 +1,5 @@
 import type { SpotifyTrack } from '../../../shared/model'
+import { humanizeNetworkError } from '../../../shared/ru'
 import {
   authorizeSpotifyPKCE,
   createOAuthCallbackHandler,
@@ -18,6 +19,7 @@ export class SpotifyError extends Error {
     public retryAfter = 0,
     public ambiguousWrite = false,
     public waitReason?: 'quota' | 'rate-limit',
+    public authExpired = false,
   ) {
     super(message)
   }
@@ -79,18 +81,46 @@ export class Spotify {
   private async refresh(): Promise<void> {
     if (!this.token) throw new Error('Подключи Spotify в настройках.')
     const token = this.token
-    const response = await this.fetchImplementation('https://accounts.spotify.com/api/token', {
-      method: 'POST',
-      body: new URLSearchParams({
-        grant_type: 'refresh_token',
-        refresh_token: token.refresh_token,
-        client_id: token.clientId,
-      }),
-      signal: AbortSignal.timeout(30000),
-    })
+    let response: Response
+    try {
+      response = await this.fetchImplementation('https://accounts.spotify.com/api/token', {
+        method: 'POST',
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: token.refresh_token,
+          client_id: token.clientId,
+        }),
+        signal: AbortSignal.timeout(30000),
+      })
+    } catch (error) {
+      throw new SpotifyError(
+        humanizeNetworkError(
+          error,
+          'Не удалось обновить сессию Spotify. Проверь подключение или прокси и повтори запрос.',
+        ),
+      )
+    }
     if (!response.ok) {
       this.verified = false
-      throw new Error('Сессия Spotify истекла. Подключись снова.')
+      if (response.status === 400 || response.status === 401) {
+        throw new SpotifyError(
+          'Сессия Spotify истекла. Подключись снова.',
+          0,
+          false,
+          undefined,
+          true,
+        )
+      }
+      if (response.status === 403) {
+        throw new SpotifyError(
+          'Spotify ограничил обновление сессии для этого подключения. Проверь прокси Spotify.',
+        )
+      }
+      throw new SpotifyError(
+        response.status >= 500
+          ? `Сервер авторизации Spotify временно недоступен (${response.status}). Повтори попытку позже.`
+          : `Spotify вернул ошибку ${response.status} при обновлении сессии.`,
+      )
     }
     const data = (await response.json()) as {
       access_token: string
@@ -135,7 +165,10 @@ export class Spotify {
       throw new SpotifyError(
         isWrite
           ? 'Соединение прервано. Запись в Spotify могла выполниться; перед продолжением нужна сверка.'
-          : 'Соединение со Spotify прервано. Проверь подключение или прокси и повтори запрос.',
+          : humanizeNetworkError(
+              error,
+              'Соединение со Spotify прервано. Проверь подключение или прокси и повтори запрос.',
+            ),
         0,
         isWrite,
       )
@@ -179,22 +212,27 @@ export class Spotify {
         messages[response.status] ?? `Spotify вернул ошибку ${response.status}.`,
         0,
         isWrite && response.status >= 500,
+        undefined,
+        response.status === 401,
       )
     }
     if (response.status === 204) return undefined as T
     return response.json() as Promise<T>
   }
-  async profile(): Promise<string> {
+  async profile(signal?: AbortSignal): Promise<string> {
     try {
       const p = await this.request<{ display_name?: string; id?: string; account_id?: string }>(
         '/me',
+        'GET',
+        undefined,
+        signal,
       )
       const name = p.display_name || p.id || p.account_id
       if (!name) throw new Error('Spotify не вернул сведения профиля. Повтори подключение.')
       this.verified = true
       return name
     } catch (error) {
-      this.verified = false
+      if (!signal?.aborted) this.verified = false
       throw error
     }
   }

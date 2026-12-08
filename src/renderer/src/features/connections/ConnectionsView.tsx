@@ -58,6 +58,72 @@ export function ConnectionsView({
 }: ConnectionsViewProps) {
   const [checkingVK, setCheckingVK] = useState(false)
   const [checkError, setCheckError] = useState<string | null>(null)
+  const [checkingSpotify, setCheckingSpotify] = useState(false)
+  const [spotifyCheckError, setSpotifyCheckError] = useState<string | null>(null)
+
+  const isVKChecking = checkingVK || data.vk?.state === 'checking'
+  const spotifyWeb = data.spotify.web
+  const isSpotifyChecking =
+    checkingSpotify || data.spotify.state === 'checking' || spotifyWeb?.state === 'checking'
+  const spotifyWebError = spotifyWeb?.state === 'error'
+  const spotifyApiExpired = data.spotify.state === 'expired'
+  const spotifyApiError = Boolean(data.spotify.hasSession) && data.spotify.state === 'error'
+  const spotifyBadgeClass = isSpotifyChecking
+    ? 'checking'
+    : spotifyApiExpired
+      ? 'attention'
+      : spotifyWebError || spotifyApiError
+        ? 'error'
+        : data.spotify.connected || spotifyWeb?.state === 'reachable'
+          ? 'connected'
+          : 'unknown'
+  const spotifyBadgeLabel = isSpotifyChecking
+    ? 'Проверка связи…'
+    : spotifyApiExpired
+      ? 'Сессия истекла'
+      : spotifyWebError || spotifyApiError
+        ? 'Ошибка соединения'
+        : data.spotify.connected
+          ? `Подключён (${data.spotify.name || 'Официальный API'})`
+          : spotifyWeb?.state === 'reachable'
+            ? 'Сайт доступен'
+            : 'Не подключён'
+  const spotifyCheckedAt = [data.spotify.checkedAt, spotifyWeb?.checkedAt]
+    .filter((value): value is string => Boolean(value))
+    .sort()
+    .at(-1)
+  const spotifyStatusParts: string[] = []
+  if (spotifyWeb && spotifyWeb.state !== 'unknown') {
+    if (spotifyWeb.state === 'checking') {
+      spotifyStatusParts.push('Проверяем доступность open.spotify.com…')
+    } else if (spotifyWeb.state === 'reachable') {
+      spotifyStatusParts.push(
+        spotifyWeb.latencyMs !== undefined
+          ? `Сайт Spotify доступен (${spotifyWeb.latencyMs} мс).`
+          : 'Сайт Spotify доступен.',
+      )
+    } else {
+      spotifyStatusParts.push(spotifyWeb.message || 'Не удалось открыть сайт Spotify.')
+    }
+  } else if (spotifyWeb?.message) {
+    spotifyStatusParts.push(spotifyWeb.message)
+  }
+  if (data.spotify.hasSession || data.spotify.connected) {
+    if (data.spotify.state === 'checking') {
+      spotifyStatusParts.push('Проверяем Spotify API…')
+    } else if (data.spotify.connected) {
+      spotifyStatusParts.push(
+        `Spotify API подключён (${data.spotify.name || 'профиль подтверждён'}).`,
+      )
+    } else if (spotifyApiExpired) {
+      spotifyStatusParts.push(
+        data.spotify.message || 'Сессия Spotify API истекла. Подключись снова.',
+      )
+    } else if (data.spotify.message) {
+      spotifyStatusParts.push(data.spotify.message)
+    }
+  }
+  const spotifyStatusText = spotifyCheckError ?? spotifyStatusParts.join(' ')
 
   async function checkVK() {
     setCheckingVK(true)
@@ -69,6 +135,19 @@ export function ConnectionsView({
       setCheckError('Не удалось проверить подключение к VK.')
     } finally {
       setCheckingVK(false)
+    }
+  }
+
+  async function checkSpotify() {
+    setCheckingSpotify(true)
+    setSpotifyCheckError(null)
+    try {
+      const result = await api.checkSpotifyConnection()
+      if (!result.ok) setSpotifyCheckError(result.error)
+    } catch {
+      setSpotifyCheckError('Не удалось проверить подключение к Spotify.')
+    } finally {
+      setCheckingSpotify(false)
     }
   }
 
@@ -112,8 +191,8 @@ export function ConnectionsView({
               </span>
             </div>
             <div className="button-row">
-              <button type="button" disabled={checkingVK} onClick={() => void checkVK()}>
-                {checkingVK ? 'Проверяем подключение…' : 'Проверить подключение'}
+              <button type="button" disabled={isVKChecking} onClick={() => void checkVK()}>
+                {isVKChecking ? 'Проверяем подключение…' : 'Проверить подключение'}
               </button>
               <OpenVKReportsButton />
             </div>
@@ -203,18 +282,45 @@ export function ConnectionsView({
           <div className="section-main">
             <div className="heading-with-status">
               <h2>Spotify</h2>
-              <span className={`status-badge ${data.spotify.connected ? 'connected' : 'unknown'}`}>
+              <span className={`status-badge ${spotifyBadgeClass}`}>
                 <span className="status-dot" />
-                {data.spotify.connected
-                  ? `Подключён (${data.spotify.name || 'Официальный API'})`
-                  : 'Не подключён'}
+                {spotifyBadgeLabel}
               </span>
             </div>
+            <div className="button-row">
+              <button
+                type="button"
+                disabled={isSpotifyChecking}
+                onClick={() => void checkSpotify()}
+              >
+                {isSpotifyChecking ? 'Проверяем подключение…' : 'Проверить подключение'}
+              </button>
+              <button type="button" onClick={onOpenSpotifyPanel}>
+                Открыть страницу Spotify
+              </button>
+            </div>
+            {spotifyStatusText && (
+              <p className="helper-text" role="status">
+                {spotifyStatusText}
+                {spotifyCheckedAt && !spotifyCheckError && !isSpotifyChecking && (
+                  <>
+                    {' '}
+                    Проверено{' '}
+                    <time dateTime={spotifyCheckedAt}>
+                      {new Date(spotifyCheckedAt).toLocaleString('ru-RU', {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      })}
+                    </time>
+                    .
+                  </>
+                )}
+              </p>
+            )}
             <p>
               Поиск через страницу Spotify работает внутри VKSpot. Если понадобится вход, он
               откроется здесь же.
             </p>
-            <button onClick={onOpenSpotifyPanel}>Открыть страницу Spotify</button>
             <div className="spotify-api-block" style={{ marginTop: '20px' }}>
               <h3 style={{ fontSize: '15px', marginBottom: '8px', fontWeight: 600 }}>
                 Spotify API — подключение для переноса

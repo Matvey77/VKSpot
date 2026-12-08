@@ -24,25 +24,83 @@ export default function SidebarStatus({
   const now = useRetryClock(latest?.retryAt ?? 0)
   const browser = data?.settings.searchProvider === 'browser'
   const attention = data?.spotifyBrowser?.state === 'attention'
+  const spotifyWeb = data?.spotify.web
+  const spotifyChecking = data?.spotify.state === 'checking' || spotifyWeb?.state === 'checking'
+  const spotifyExpired = data?.spotify.state === 'expired'
+  const spotifyError =
+    spotifyWeb?.state === 'error' ||
+    (Boolean(data?.spotify.hasSession) && data?.spotify.state === 'error')
+  const spotifyWebReachable = spotifyWeb?.state === 'reachable'
+  const spotifyTone = !data
+    ? ''
+    : attention
+      ? data.spotifyBrowser?.reason === 'verification'
+        ? 'attention'
+        : 'error'
+      : spotifyChecking
+        ? ''
+        : spotifyExpired
+          ? 'attention'
+          : spotifyError
+            ? 'error'
+            : data.spotify.connected || (browser && spotifyWebReachable)
+              ? 'connected'
+              : ''
   const spotify = !data
     ? 'Проверяем'
     : attention
-      ? data?.spotifyBrowser?.reason === 'verification'
+      ? data.spotifyBrowser?.reason === 'verification'
         ? 'Нужна помощь'
         : 'Ошибка'
-      : data?.spotify.connected
-        ? data.spotify.name || 'Подключён'
-        : browser
-          ? 'Через сайт'
-          : 'Не подключён'
-  const spotifyHint = attention
+      : spotifyChecking
+        ? 'Проверяем'
+        : spotifyExpired
+          ? 'Нужен вход'
+          : spotifyError
+            ? 'Нет связи'
+            : data.spotify.connected
+              ? data.spotify.name || 'Подключён'
+              : browser
+                ? 'Через сайт'
+                : 'Не подключён'
+  const latestSpotifyCheckedAt = [data?.spotify.checkedAt, spotifyWeb?.checkedAt]
+    .filter((value): value is string => Boolean(value))
+    .sort()
+    .at(-1)
+  const spotifyHintBase = attention
     ? data?.spotifyBrowser?.message
-    : data?.spotify.connected
-      ? `Spotify подключён: ${data.spotify.name || 'профиль подтверждён'}. Нажми, чтобы открыть подключение.`
-      : browser
-        ? 'Поиск идёт через сайт Spotify; вход для него не обязателен. Подключение для переноса пока не подтверждено.'
-        : 'Spotify не подключён. Нажми, чтобы настроить подключение.'
+    : spotifyChecking
+      ? 'Проверяем подключение к Spotify…'
+      : spotifyExpired
+        ? data?.spotify.message || 'Сессия Spotify API истекла. Нажми, чтобы подключиться снова.'
+        : spotifyError
+          ? spotifyWeb?.state === 'error'
+            ? spotifyWeb.message
+            : data?.spotify.message
+          : data?.spotify.connected
+            ? `Spotify подключён: ${data.spotify.name || 'профиль подтверждён'}. Нажми, чтобы открыть подключение.`
+            : browser
+              ? spotifyWebReachable
+                ? 'Сайт Spotify доступен — можно искать треки. Подключение Spotify API для переноса пока не настроено.'
+                : 'Поиск идёт через сайт Spotify; вход для него не обязателен. Подключение для переноса пока не подтверждено.'
+              : 'Spotify не подключён. Нажми, чтобы настроить подключение.'
+  const spotifyHint = [
+    spotifyHintBase,
+    latestSpotifyCheckedAt && !spotifyChecking
+      ? `Последняя проверка: ${new Date(latestSpotifyCheckedAt).toLocaleString('ru-RU')}.`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
   const vk = data?.vk?.state ?? 'unknown'
+  const vkTone =
+    vk === 'connected'
+      ? 'connected'
+      : vk === 'error'
+        ? 'error'
+        : vk === 'sign-in'
+          ? 'attention'
+          : ''
   const vkLabels = {
     unknown: 'Не проверен',
     checking: 'Проверяем',
@@ -89,15 +147,9 @@ export default function SidebarStatus({
           <span className="sidebar-service-name">
             <SpotifyIcon size={15} />
             Spotify
-            <span
-              className={`connection-light ${attention ? 'attention' : data?.spotify.connected ? 'connected' : ''}`}
-            />
+            <span className={`connection-light ${spotifyTone}`} />
           </span>
-          <span
-            className={`sidebar-service-value ${data?.spotify.connected ? 'connected' : attention ? 'attention' : ''}`}
-          >
-            {spotify}
-          </span>
+          <span className={`sidebar-service-value ${spotifyTone}`}>{spotify}</span>
         </ExplainedButton>
         <ExplainedButton
           className="sidebar-service"
@@ -109,15 +161,9 @@ export default function SidebarStatus({
           <span className="sidebar-service-name">
             <VKIcon size={15} />
             VK
-            <span
-              className={`connection-light ${vk === 'connected' ? 'connected' : vk === 'sign-in' || vk === 'error' ? 'attention' : ''}`}
-            />
+            <span className={`connection-light ${vkTone}`} />
           </span>
-          <span
-            className={`sidebar-service-value ${vk === 'connected' ? 'connected' : vk === 'sign-in' || vk === 'error' ? 'attention' : ''}`}
-          >
-            {vkLabels[vk]}
-          </span>
+          <span className={`sidebar-service-value ${vkTone}`}>{vkLabels[vk]}</span>
         </ExplainedButton>
       </div>
       <ExplainedButton

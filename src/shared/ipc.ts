@@ -6,6 +6,7 @@ import type {
   ProxyTestResult,
   Result,
   Settings,
+  SpotifyConnectionStatus,
   SpotifyEmbedErrorEvent,
   SpotifyPreviewResult,
   VKAudioStateEvent,
@@ -36,6 +37,7 @@ export type IpcInvokeMap = {
   saveSettings: { args: [settings: Settings]; result: void }
   connectSpotify: { args: []; result: void }
   disconnectSpotify: { args: []; result: void }
+  checkSpotifyConnection: { args: []; result: SpotifyConnectionStatus }
   showSpotifyBrowser: {
     args: [bounds: { x: number; y: number; width: number; height: number } | null, owner?: string]
     result: void

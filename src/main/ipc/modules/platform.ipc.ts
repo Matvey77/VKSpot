@@ -9,12 +9,12 @@ export function registerPlatformIpc(handler: IpcHandler, services: IpcServices):
     main,
     store,
     spotify,
+    spotifyConnection,
     spotifyPreview,
     vkAudio,
     vkSession,
     jobs,
     changed,
-    verifySpotifyProfile,
   } = services
 
   handler('saveSettings', async (settings) => {
@@ -25,6 +25,7 @@ export function registerPlatformIpc(handler: IpcHandler, services: IpcServices):
       await configureSpotifyNetwork(parsed.spotifyProxy)
       spotify.invalidateAccess()
       spotifyPreview.clearCache()
+      spotifyConnection.onNetworkChange()
     }
     const vkProxyChanged =
       parsed.useProxyForVK !== previous.useProxyForVK || parsed.vkProxy !== previous.vkProxy
@@ -38,10 +39,9 @@ export function registerPlatformIpc(handler: IpcHandler, services: IpcServices):
     if (parsed.clientId !== previous.clientId && spotify.hasSession()) {
       jobs.pauseActive()
       spotify.disconnect()
-      store.setValue('spotifyName', '')
-      changed()
+      spotifyConnection.onDisconnect()
     } else if (proxyChanged && spotify.hasSession()) {
-      await verifySpotifyProfile()
+      await spotifyConnection.verifyApiProfile({ origin: 'manual' })
     }
     jobs.wake()
   })

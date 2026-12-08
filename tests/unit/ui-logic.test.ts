@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CollectionSummary } from '../../src/core/library'
 import { emptyDestinations, emptyGroups } from '../../src/core/library'
-import type { JobSummary } from '../../src/shared/sync'
+import type { JobSummary, ViewState } from '../../src/shared/sync'
 import type { SpotifyBrowserState } from '../../src/shared/types'
 
 vi.mock('../../src/renderer/src/state/api', () => ({ api: {} }))
 
 import { findPausedBrowserJobId } from '../../src/renderer/src/app/browser-job'
+import { buildStartupConnectionWarning } from '../../src/renderer/src/app/connection-warning'
 import {
   PROXY_VALIDATION_ERROR,
   validateProxyUrl,
@@ -439,5 +440,199 @@ describe('findPausedBrowserJobId', () => {
     ]
 
     expect(findPausedBrowserJobId(jobs)).toBe('newest-paused')
+  })
+})
+
+describe('buildStartupConnectionWarning', () => {
+  function makeViewState(overrides: Partial<ViewState> = {}): ViewState {
+    return {
+      collections: [],
+      jobs: [],
+      settings: {
+        clientId: '',
+        spotifyProxy: '',
+        useProxyForVK: false,
+        vkProxy: '',
+        matchingRules: {
+          diacritics: true,
+          homoglyphs: true,
+          featDeduplication: true,
+          identicalVersions: true,
+          remixPunctuation: true,
+          extendedDurationTolerance: true,
+          transliteration: true,
+        },
+        playlistName: 'Test',
+        searchDelayMs: 5000,
+        autoResumeSearch: true,
+        checkConnectionsOnStartup: true,
+        searchProvider: 'browser',
+        theme: 'light',
+      },
+      spotify: {
+        connected: false,
+        name: '',
+        hasSession: false,
+        state: 'disconnected',
+        web: { state: 'reachable', origin: 'startup', checkedAt: '2026-01-01T00:00:00.000Z' },
+      },
+      vk: { state: 'connected', origin: 'startup', checkedAt: '2026-01-01T00:00:00.000Z' },
+      dataPath: '/tmp/vkspot',
+      ...overrides,
+    }
+  }
+
+  it('returns null when healthy, on first-run sign-in, or for manual check errors', () => {
+    expect(buildStartupConnectionWarning(null)).toBeNull()
+    expect(buildStartupConnectionWarning(makeViewState())).toBeNull()
+    expect(
+      buildStartupConnectionWarning(
+        makeViewState({
+          vk: { state: 'sign-in', origin: 'startup', checkedAt: '2026-01-01T00:00:00.000Z' },
+        }),
+      ),
+    ).toBeNull()
+    expect(
+      buildStartupConnectionWarning(
+        makeViewState({
+          vk: {
+            state: 'error',
+            origin: 'manual',
+            message: 'Ошибка сети',
+            checkedAt: '2026-01-01T00:00:00.000Z',
+          },
+          spotify: {
+            connected: false,
+            name: '',
+            hasSession: false,
+            state: 'disconnected',
+            web: {
+              state: 'error',
+              origin: 'manual',
+              message: 'Прокси недоступен',
+              checkedAt: '2026-01-01T00:00:00.000Z',
+            },
+          },
+        }),
+      ),
+    ).toBeNull()
+  })
+
+  it('reports expired VK and Spotify API sessions separately or combined', () => {
+    const vkExpired = buildStartupConnectionWarning(
+      makeViewState({
+        vk: {
+          state: 'sign-in',
+          sessionExpired: true,
+          origin: 'startup',
+          checkedAt: '2026-01-01T00:00:00.000Z',
+        },
+      }),
+    )
+    expect(vkExpired).toMatchObject({
+      severity: 'attention',
+      actionKind: 'vk',
+      actionLabel: 'Открыть VK',
+      targets: { vk: true, spotify: false },
+    })
+
+    const spotifyExpired = buildStartupConnectionWarning(
+      makeViewState({
+        spotify: {
+          connected: false,
+          name: '',
+          hasSession: true,
+          state: 'expired',
+          origin: 'startup',
+          checkedAt: '2026-01-01T00:00:00.000Z',
+          web: { state: 'reachable', origin: 'startup', checkedAt: '2026-01-01T00:00:00.000Z' },
+        },
+      }),
+    )
+    expect(spotifyExpired).toMatchObject({
+      severity: 'attention',
+      actionKind: 'connections',
+      targets: { vk: false, spotify: true },
+    })
+
+    const bothExpired = buildStartupConnectionWarning(
+      makeViewState({
+        vk: {
+          state: 'sign-in',
+          sessionExpired: true,
+          origin: 'startup',
+          checkedAt: '2026-01-01T00:00:00.000Z',
+        },
+        spotify: {
+          connected: false,
+          name: '',
+          hasSession: true,
+          state: 'expired',
+          origin: 'startup',
+          checkedAt: '2026-01-01T00:00:00.000Z',
+          web: { state: 'reachable', origin: 'startup', checkedAt: '2026-01-01T00:00:00.000Z' },
+        },
+      }),
+    )
+    expect(bothExpired).toMatchObject({
+      severity: 'attention',
+      message: 'Сессии VK и Spotify истекли — потребуется повторный вход.',
+      targets: { vk: true, spotify: true },
+    })
+  })
+
+  it('combines network failures across VK and Spotify into one banner', () => {
+    const bothOffline = buildStartupConnectionWarning(
+      makeViewState({
+        vk: {
+          state: 'error',
+          origin: 'startup',
+          message: 'Нет подключения к интернету.',
+          checkedAt: '2026-01-01T00:00:00.000Z',
+        },
+        spotify: {
+          connected: false,
+          name: '',
+          hasSession: false,
+          state: 'disconnected',
+          web: {
+            state: 'error',
+            reason: 'network',
+            origin: 'startup',
+            message: 'Не удалось подключиться через прокси.',
+            checkedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+      }),
+    )
+    expect(bothOffline).toMatchObject({
+      severity: 'error',
+      message: 'Нет связи с VK и Spotify. Проверь интернет или настройки прокси.',
+      actionKind: 'connections',
+      targets: { vk: true, spotify: true },
+    })
+
+    const spotifyOnly = buildStartupConnectionWarning(
+      makeViewState({
+        spotify: {
+          connected: false,
+          name: '',
+          hasSession: false,
+          state: 'disconnected',
+          web: {
+            state: 'error',
+            reason: 'network',
+            origin: 'startup',
+            message: 'Не удалось подключиться через прокси.',
+            checkedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+      }),
+    )
+    expect(spotifyOnly).toMatchObject({
+      severity: 'error',
+      message: 'Spotify: Не удалось подключиться через прокси.',
+      targets: { vk: false, spotify: true },
+    })
   })
 })
